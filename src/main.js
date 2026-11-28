@@ -388,6 +388,12 @@
   // sim below is used ONLY offline. `traffic` is the single render list:
   // online it holds the server vehicles, offline the local sim vehicles.
   var trafficAccidentAt = 0; // last local (offline) accident ms — 3 s cooldown
+  // Bot 1+2: ambulances (online only) — victimId -> {spr, beacon, x, y,
+  // heading, phase, waypoints, wp, dispatchAt, baseScale}. The server
+  // drives the victim; the client animates the ambulance sprite along
+  // the same road path (RoadNet.findRoadPath) at the same 240 px/s.
+  var ambulances = {};
+  var AMB_CLIENT_SPEED = 240, AMB_GATE_X = 4125, AMB_GATE_Y = 2050;
   function clearLocalTraffic() {
     // Remove the local sim sprites + their cullables so the server traffic
     // can take over (online) without double cars or stale cull entries.
@@ -1108,6 +1114,79 @@
     RoadNet.stepTraffic(localTraffic, dt, signalNow(), trafficObstacles());
     for (var i = 0; i < traffic.length; i++) renderTrafficVehicle(traffic[i]);
     checkOfflineAccident();
+  }
+  // Bot 1+2: AMBULANCE render — reuses the existing car_ambulance.png
+  // (38x21 side view facing right, already in TEX; parked at the
+  // hospital). NO new raster art. A red beacon child pulses on a run;
+  // the sprite flips horizontally heading west (texture faces right),
+  // N/S reuse the side view (same 2.5D scheme as traffic cars).
+  function makeAmbulanceSprite(victimId, vx, vy) {
+    var tex = TEX.carAmbulance;
+    if (!tex) return null;
+    var amb = {
+      victimId: victimId, phase: 'toVictim', x: AMB_GATE_X, y: AMB_GATE_Y,
+      heading: -Math.PI / 2, waypoints: null, wp: 0,
+      dispatchAt: Date.now() + 2000, // server waits ~2 s before driving
+    };
+    var spr = new PIXI.Sprite(tex);
+    spr.anchor.set(0.5, 0.5);
+    var base = 66 / tex.width;
+    spr.scale.set(base);
+    amb.baseScale = base;
+    var beacon = new PIXI.Graphics();
+    beacon.circle(0, 0, 5).fill(0xff0000);
+    beacon.position.set(0, -spr.height / 2 - 4);
+    spr.addChild(beacon);
+    spr.userData = amb; // updateCulling follows userData.x/y
+    world.addChild(spr);
+    cullables.push({ obj: spr, x: amb.x - 60, y: amb.y - 60, w: 120, h: 120 });
+    amb.spr = spr; amb.beacon = beacon;
+    // Same road path the server drives (gate -> victim).
+    amb.waypoints = (typeof RoadNet !== 'undefined' && RoadNet.findRoadPath)
+      ? RoadNet.findRoadPath(AMB_GATE_X, AMB_GATE_Y, vx, vy) : [{ x: vx, y: vy }];
+    ambulances[victimId] = amb;
+    return amb;
+  }
+  function removeAmbulanceSprite(victimId) {
+    var amb = ambulances[victimId];
+    if (!amb) return;
+    try { world.removeChild(amb.spr); } catch (e) {}
+    for (var i = cullables.length - 1; i >= 0; i--) {
+      if (cullables[i].obj === amb.spr) cullables.splice(i, 1);
+    }
+    delete ambulances[victimId];
+  }
+  function updateAmbulances(dt) {
+    if (netMode !== 'online') return;
+    var now = Date.now();
+    Object.keys(ambulances).forEach(function (victimId) {
+      var amb = ambulances[victimId];
+      // Beacon pulse.
+      var pulse = 0.5 + 0.5 * Math.sin(now / 120);
+      amb.beacon.alpha = pulse;
+      amb.beacon.scale.set(0.8 + pulse * 0.5);
+      if (amb.phase === 'toVictim' || amb.phase === 'toHospital') {
+        if (amb.phase === 'toVictim' && now < amb.dispatchAt) {
+          // Still staging at the gate (server dispatch delay ~2 s).
+        } else if (amb.waypoints && amb.wp < amb.waypoints.length) {
+          var target = amb.waypoints[amb.wp];
+          var d = Math.hypot(target.x - amb.x, target.y - amb.y);
+          var step = AMB_CLIENT_SPEED * dt;
+          if (d <= step) {
+            amb.x = target.x; amb.y = target.y; amb.wp++;
+            if (amb.wp >= amb.waypoints.length) amb.phase = amb.phase === 'toVictim' ? 'atVictim' : 'atHospital';
+          } else {
+            amb.heading = Math.atan2(target.y - amb.y, target.x - amb.x);
+            amb.x += Math.cos(amb.heading) * step;
+            amb.y += Math.sin(amb.heading) * step;
+          }
+        }
+      }
+      amb.spr.position.set(amb.x, amb.y);
+      amb.spr.zIndex = amb.y;
+      // Texture faces right: flip horizontally heading west.
+      amb.spr.scale.x = (Math.cos(amb.heading) < 0 ? -1 : 1) * amb.baseScale;
+    });
   }
   // Offline accident (2026-11-28): same rules as the server — a car that
   // cannot brake in time hits the player (and NPCs) on the road. The
@@ -1958,8 +2037,10 @@
     }
     // M1: 4th button is Báo cáo for a (non-fainted) player, Cấp cứu for a
     // fainted player; for NPC/POI it stays Cấp cứu, disabled as in M0.
+    // Bot 1+2: a waiting ambulance victim also gets Cấp cứu (a doctor
+    // can revive them before pickup — server cancels the dispatch).
     if (target.kind === 'player') {
-      if (target.isFainted) setRadialButton(2, 'Cấp cứu', 'revive', 0xe74c3c, true);
+      if (target.isFainted || target.waitingAmbulance) setRadialButton(2, 'Cấp cứu', 'revive', 0xe74c3c, true);
       else setRadialButton(2, 'Báo cáo', 'report', 0xe67e22, true);
       chatTargetId = target.id; // private chat goes to this player
     } else {
@@ -2763,6 +2844,25 @@
       return;
     }
 
+    // Bot 1+2 (ambulance): a waiting victim lies down (fall_front) and
+    // cannot move until the ambulance drops them at the hospital. The
+    // server drives the position (syncSelf lerp/snap follows the ride),
+    // so the sprite position is updated here from playerState; local
+    // input is ignored. Same frozen pose as fainted.
+    if (playerState.waitingAmbulance) {
+      playerState.vx = 0; playerState.vy = 0; playerState.anim = 'waiting';
+      lastInput = { dx: 0, dy: 0, sprint: false, len: 0 };
+      player.position.set(playerState.x, playerState.y);
+      player.zIndex = playerState.y;
+      var faceW = (player.userData && player.userData.face) || player;
+      faceW.scale.y = 1;
+      if (playerAnim.animState !== 'fall_front') {
+        playerAnim.animState = 'fall_front'; playerAnim.animFrame = 0; playerAnim.animDist = 0;
+        playerApplyFrame(playerAnim);
+      }
+      return;
+    }
+
     // input shape (Colyseus-ready): {dx, dy, sprint}
     // M3 (§7.4 step 3, same as server): sprint is blocked below 10 stamina.
     // M4: sprint is on foot only — a ridden vehicle never sprints; the
@@ -3213,7 +3313,7 @@
         var ra = 1 - Math.exp(-dt / FACE_SMOOTH_TAU);
         r.faceSm.x += (mdx - r.faceSm.x) * ra;
         r.faceSm.y += (mdy - r.faceSm.y) * ra;
-        var rState = playerAnimState(!!r.vehicleId, !!r.isFainted, rSpeed > PLAYER_RUN_SPEED,
+        var rState = playerAnimState(!!r.vehicleId, !!r.isFainted || !!r.waitingAmbulance, rSpeed > PLAYER_RUN_SPEED,
           Math.hypot(mdx, mdy) > 0.5, r.faceSm.x, r.faceSm.y, r.playerAnim.facing);
         updatePlayerAnim(r.playerAnim, dt, rState, Math.hypot(mdx, mdy), r.faceSm.x, r.faceSm.y);
       }
@@ -3328,6 +3428,8 @@
     var delay = 1000 + Math.random() * 2000;
     setTimeout(function () {
       if (netMode !== 'offline' || !remotePlayers[chosen.id]) return;
+      // Task C: 5 s per-bot cooldown (same as the server path).
+      if (chosen.brain.lastSpokeAt && Date.now() - chosen.brain.lastSpokeAt < 5000) return;
       var reply = BotBrain.respond(chosen.personaId, text, playerState.name, chosen.brain);
       if (!reply) return; // bot stays silent sometimes, same as server
       deliverChat({ fromId: chosen.id, fromName: chosen.name, channel: channel, text: reply, targetId: targetId || null, at: Date.now() });
@@ -3589,6 +3691,9 @@
     // authoritative stats from the server
     playerState.hp = p.hp; playerState.hunger = p.hunger; playerState.stamina = p.stamina;
     playerState.cash = p.cash; playerState.bank = p.bank; playerState.isFainted = p.isFainted;
+    // Bot 1+2: ambulance victim — lying, cannot move until dropped at
+    // the hospital (updatePlayer freezes on this flag).
+    playerState.waitingAmbulance = p.anim === 'waiting';
     // M4: vehicle / taxi / motel state from the server.
     if (p.vehicleId !== undefined) playerState.vehicleId = p.vehicleId || null;
     if (p.fuel !== undefined) playerState.fuel = p.fuel;
@@ -3656,6 +3761,9 @@
         showRemoteBubble(p.id, p.chatBubble, 4000);
       }
     }
+    // Bot 1+2: remote ambulance victim — lying pose (fall_front) while
+    // waiting / riding (see the remote render below).
+    entry.waitingAmbulance = p.anim === 'waiting';
     return entry;
   }
 
@@ -3777,16 +3885,21 @@
           if (msg.playerId === mySessionId) {
             playFaintSfx();
             vfx('faint', msg.x, msg.y, player);
-            appendChatLog('', '', '🚑 Bạn bị xe đâm! Đưa về Bệnh viện, mất ' +
+            // Bot 1+2: no instant teleport any more — the ambulance drives
+            // from the hospital gate and brings the victim back. Same
+            // penalty as before (30% cash, 10 HP, no fee).
+            appendChatLog('', '', '🚑 Bạn bị xe đâm! Xe cứu thương đang đến đưa bạn về Bệnh viện — mất ' +
               (msg.lost || 0).toLocaleString('vi-VN') + 'đ (30% tiền mặt) và 10 HP' +
               (msg.vehicleLeft ? ' — xe của bạn để lại chỗ tai nạn.' : '.'), true);
             showBubble(playerState.x, playerState.y, 'Đau quá! Bị xe đâm rồi…', 4000);
           } else {
-            appendChatLog('', '', '🚑 ' + msg.name + ' bị xe đâm, đưa về Bệnh viện!', true);
+            appendChatLog('', '', '🚑 ' + msg.name + ' bị xe đâm, xe cứu thương đang đến!', true);
             if (remotePlayers[msg.playerId]) showRemoteBubble(msg.playerId, 'Đau quá! Bị xe đâm rồi…', 4000);
             var rp = remotePlayers[msg.playerId];
             if (rp) vfx('faint', rp.rx, rp.ry);
           }
+          // Bot 1+2: spawn the ambulance sprite (drives gate -> victim).
+          if (msg.waiting) makeAmbulanceSprite(msg.playerId, msg.x, msg.y);
           return;
         }
         if (msg.npcId) {
@@ -3797,6 +3910,26 @@
           // (see updateNPCs online branch); other walkers have no fall
           // frames, so only she gets the local down state.
           if (msg.npcId === 'npc-coba' && cobaNpc) cobaNpc.downUntil = Date.now() + 3000;
+        }
+      },
+      // Bot 1+2: ambulance run phases — the sprite drives gate -> victim
+      // (spawned by onAccident), then rides back with the victim.
+      onAmbulance: function (msg) {
+        if (!msg || !msg.victimId) return;
+        var amb = ambulances[msg.victimId];
+        if (msg.phase === 'picked_up' && amb) {
+          amb.phase = 'toHospital';
+          amb.waypoints = (typeof RoadNet !== 'undefined' && RoadNet.findRoadPath)
+            ? RoadNet.findRoadPath(amb.x, amb.y, AMB_GATE_X, AMB_GATE_Y) : [{ x: AMB_GATE_X, y: AMB_GATE_Y }];
+          amb.wp = 0;
+        } else if (msg.phase === 'arrived') {
+          removeAmbulanceSprite(msg.victimId);
+          if (msg.victimId === mySessionId) {
+            appendChatLog('', '', '🚑 Xe cứu thương đã đưa bạn về Bệnh viện. Bạn có thể đi lại rồi!', true);
+            showBubble(playerState.x, playerState.y, 'Cảm ơn bác tài!', 3000);
+          }
+        } else if (msg.phase === 'cancelled') {
+          removeAmbulanceSprite(msg.victimId);
         }
       },
       // Phase C: accident reactions — nearby walkers pause (server-side),
@@ -4676,6 +4809,7 @@
         updateNPCs(dt);
         updateAnimals(dt);
         updateTraffic(dt); // ambient cars/motorbikes on the roads
+        updateAmbulances(dt); // Bot 1+2: ambulance sprites on a run
         RoadRender.updateSignals(signalLayer, signalNow());
         updateRemotePlayers(dt);
         updateTaxiCustomerSprites();

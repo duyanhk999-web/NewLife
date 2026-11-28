@@ -129,7 +129,7 @@ check('fullTexFor gives hero/citizen remotes the v2 stand frame (heroFull fallba
 check('updateRemotePlayers smooths the lerp displacement for the facing (FACE_SMOOTH_TAU)',
   /r\.faceSm\.x \+= \(mdx - r\.faceSm\.x\) \* ra;/.test(mainSrc) &&
   /Math\.exp\(-dt \/ FACE_SMOOTH_TAU\)/.test(mainSrc) &&
-  /playerAnimState\(!!r\.vehicleId, !!r\.isFainted, rSpeed > PLAYER_RUN_SPEED,/.test(mainSrc) &&
+  /playerAnimState\(!!r\.vehicleId, !!r\.isFainted \|\| !!r\.waitingAmbulance, rSpeed > PLAYER_RUN_SPEED,/.test(mainSrc) &&
   mainSrc.indexOf('updatePlayerAnim(r.playerAnim, dt, rState, Math.hypot(mdx, mdy), r.faceSm.x, r.faceSm.y)') >= 0);
 
 // ---- run the animator headless -------------------------------------------

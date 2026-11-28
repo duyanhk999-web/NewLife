@@ -208,9 +208,9 @@ check('server: bot job tick + decide + advance wired in _secondTick',
   citySrc.indexOf('_decideBotJob(botId, bot, p, now)') >= 0 &&
   citySrc.indexOf('_advanceBotJob(botId, bot, p, now)') >= 0);
 check('server: bot job compares best shipper vs best taxi (M3 pure helpers)',
-  citySrc.indexOf('M3.bestShipperPayFor(this.orderPool, isNight)') >= 0 &&
+  citySrc.indexOf('M3.bestShipperPayFor(this.orderPool, isNight, bot.botVehicle)') >= 0 &&
   citySrc.indexOf('M3.bestTaxiPayFor(customers, isNight)') >= 0 &&
-  citySrc.indexOf('M3.chooseBotJob(shipper, taxi)') >= 0);
+  citySrc.indexOf('M3.chooseBotJobScored(shipper, taxi, p.x, p.y, bot.botVehicle)') >= 0);
 check('server: bots never lock real order slots (no lockedBy write in bot job code)',
   (function () {
     var i = citySrc.indexOf('  _decideBotJob(botId, bot, p, now) {');

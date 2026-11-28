@@ -42,6 +42,33 @@ const BOT_JOB_ARRIVE_PX = 200;
 // Phase C: a bot job stage abandoned after this long (bot stuck / target
 // gone) so the bot never walks at a stale target forever.
 const BOT_JOB_TIMEOUT_MS = 180000;
+// Bot 1+2 (2026-11-28): smarter jobs — energy drains while working, the
+// bot eats below this threshold; virtual savings buy vehicles at the
+// LOCKED player prices (bicycle 250.000đ, motorbike 1.000.000đ); a
+// pickup-stage job is abandoned when a new offer scores 30% better.
+const BOT_ENERGY_DRAIN = 0.5; // energy / s while a bot is working a job
+const BOT_EAT_THRESHOLD = 30;
+const BOT_EAT_ARRIVE_PX = 350;
+const BOT_EAT_TIMEOUT_MS = 90000;
+const BOT_VEHICLE_BICYCLE = 250000, BOT_VEHICLE_MOTORBIKE = 1000000;
+const BOT_JOB_SWITCH_MIN_GAIN = 1.3;
+const BOT_DODGE_RUSH_SPEED = 200;
+// Bot 1+2: relationships — chat +1, job stolen -2, witnessing a doctor
+// revive +1 (see BotBrain REL_FRIENDLY 3 / REL_COLD -3).
+const REL_CHAT_DELTA = 1, REL_STEAL_DELTA = -2, REL_REVIVE_DELTA = 1;
+const BOT_CHAT_COOLDOWN_MS = 20000; // bot-to-bot chatter cooldown per pair
+const BOT_CAFE_COOLDOWN_MS = 300000; // cafe invite cooldown per pair
+const BOT_CAFE_ARRIVE_PX = 250;
+const BOT_CAFE_TIMEOUT_MS = 120000;
+const CAFE_POS = { x: 2760, y: 4380 };
+// Ambulance (2026-11-28): replaces the instant hospital teleport after
+// an accident. The victim lies down and waits; an ambulance drives from
+// the hospital gate, picks them up and drives them back to the spawn.
+// Penalty numbers are UNCHANGED (30% cash, -10 HP, no fee).
+const AMB_SPEED = 240; // px/s
+const AMB_DISPATCH_DELAY_MS = 2000;
+const AMB_MAX_CONCURRENT = 3;
+const AMB_GATE = { x: 4125, y: 2050 }; // staging point south of the hospital (open ground)
 const ANIMAL_WANDER_R = 220; // animals wander within 220px of their home spot
 // M3: test hook. The local test suite (server/test/test.js) sets
 // DTA_ALLOW_TEST=1 and may send '__test_set' to set its OWN player's
@@ -133,6 +160,17 @@ class CityRoom extends Room {
     this._accidentAt = new Map();
     this._npcDown = new Map();
     this.animals = new Map();
+    // Bot 1+2 (2026-11-28): ambulance runs — `ambulances` is ambId ->
+    // {id, victimId, phase, waypoints, wp, x, y, heading, dispatchAt,
+    // vehicleId}; `_waitingAmbulance` is victimId -> ambId;
+    // `_ambulanceQueue` is victimIds waiting for a free ambulance (cap 3).
+    // `_botChatCooldown` / `_botCafeCooldown` are pair keys 'a|b' -> ms.
+    this.ambulances = new Map();
+    this._ambulanceSeq = 0;
+    this._ambulanceQueue = [];
+    this._waitingAmbulance = new Map();
+    this._botChatCooldown = new Map();
+    this._botCafeCooldown = new Map();
     this.pendingBotReplies = new Set(); // timeout handles, cleared on dispose
     this.economy = new Map(); // sessionId -> {inventory, txLog, processed, granted, atmDay} (M2, in-memory; Supabase RPC replaces in production)
     // M3 jobs (in-memory mirror of the player_jobs table shape, §5.4):
@@ -233,6 +271,15 @@ class CityRoom extends Room {
         // staggered so all 6 bots do not decide on the same tick.
         job: null,
         nextJobAt: Date.now() + 3000 + (botIdx++) * 2000,
+        // Bot 1+2 (2026-11-28): energy (0-100, drains while working),
+        // virtual savings (never real money) + purchased vehicle
+        // ('' | 'bicycle' | 'motorbike'), relationships (otherId -> -5..5),
+        // eating state, cafe-meet state, dodge state. walkSpeed is the
+        // normal walker speed (rises with a purchased vehicle).
+        energy: 100, virtualSavings: 0, botVehicle: '',
+        rels: {}, eating: null, cafeWith: null, cafeUntil: 0,
+        baseSpeed: speed, walkSpeed: speed, dodging: false,
+        lastStealBubbleAt: 0,
       });
       this.clientData.set(id, { isBot: true });
     }
@@ -500,6 +547,15 @@ class CityRoom extends Room {
         this._broadcastAccidentReaction(msg.x, msg.y, Date.now(), null);
       }
     });
+    // Bot 1+2 test hook: force a full accident flow for the SENDER
+    // (penalty + waiting + ambulance dispatch) without a real crash.
+    // Ignored entirely unless DTA_ALLOW_TEST=1.
+    if (ALLOW_TEST) this.onMessage('__test_accident', (c, msg) => {
+      const p = this.state.players.get(c.sessionId);
+      if (!p || p.isFainted || p.anim === 'waiting') return;
+      if (p.hp <= ACCIDENT_HP_LOSS) p.hp = ACCIDENT_HP_LOSS + 1; // stay in accident flow
+      this._hitPlayer(c.sessionId, p, { kind: 'car' }, Date.now());
+    });
   }
 
   // M3 test hook (see ALLOW_TEST above): set the SENDER's own hp/hunger/
@@ -589,6 +645,9 @@ class CityRoom extends Room {
       clearTimeout(this._persistTimers.get(client.sessionId));
       this._persistTimers.delete(client.sessionId);
     }
+    // Ambulance (2026-11-28): a waiting victim who leaves cancels the
+    // dispatch (the ambulance returns to the gate).
+    if (player && player.anim === 'waiting') this._cancelAmbulanceFor(client.sessionId, 'left');
     this.state.players.delete(client.sessionId);
     this.clientData.delete(client.sessionId);
     this.economy.delete(client.sessionId);
@@ -851,6 +910,7 @@ class CityRoom extends Room {
     if (seq <= data.lastSeq) return; // stale / duplicate
     data.lastSeq = seq;
     if (player.isFainted) return; // fainted players cannot move
+    if (player.anim === 'waiting') return; // ambulance victim: lying, cannot move
 
     // Rate-limit: 20 move/s (matches the client's 50 ms / 20 Hz send gate —
     // the client never legitimately exceeds 20/s, so this only drops spam).
@@ -1029,20 +1089,20 @@ class CityRoom extends Room {
     };
     if (channel === 'world') {
       this.broadcast('chat', out);
-      this._maybeBotReply(null, text, player.name, player.x, player.y);
+      this._maybeBotReply(null, text, player.name, player.x, player.y, client.sessionId);
     } else if (channel === 'nearby') {
       for (const c of this.clients) {
         const p = this.state.players.get(c.sessionId);
         if (p && dist(p.x, p.y, player.x, player.y) <= NEARBY_RADIUS) c.send('chat', out);
       }
-      this._maybeBotReply(NEARBY_RADIUS, text, player.name, player.x, player.y);
+      this._maybeBotReply(NEARBY_RADIUS, text, player.name, player.x, player.y, client.sessionId);
     } else { // private
       const target = msg.targetId ? this.state.players.get(msg.targetId) : null;
       if (!target) { client.send('chat_error', { error: 'TARGET_NOT_FOUND' }); return; }
       client.send('chat', out);
       if (this.bots.has(msg.targetId)) {
         // Private chat with a bot: the bot answers directly.
-        this._scheduleBotReply(msg.targetId, text, player.name);
+        this._scheduleBotReply(msg.targetId, text, player.name, client.sessionId);
       } else {
         for (const c of this.clients) {
           if (c.sessionId === msg.targetId) c.send('chat', out);
@@ -1051,13 +1111,13 @@ class CityRoom extends Room {
     }
   }
 
-  _maybeBotReply(maxDist, text, playerName, px, py) {
+  _maybeBotReply(maxDist, text, playerName, px, py, senderId) {
     // Prefer a bot explicitly called by name; else one random bot in range.
     const called = this._findCalledBot(text);
     const candidates = [];
     for (const [botId, bot] of this.bots) {
       const p = this.state.players.get(botId);
-      if (!p) continue;
+      if (!p || p.anim === 'waiting') continue; // ambulance victim: silent while down
       if (maxDist !== null && dist(p.x, p.y, px, py) > maxDist) continue;
       candidates.push(botId);
     }
@@ -1065,7 +1125,7 @@ class CityRoom extends Room {
     let chosen = called && candidates.includes(called) ? called
       : candidates[Math.floor(Math.random() * candidates.length)];
     // World chat: at most one bot answers per message (avoid a chorus).
-    this._scheduleBotReply(chosen, text, playerName);
+    this._scheduleBotReply(chosen, text, playerName, senderId);
   }
 
   _findCalledBot(text) {
@@ -1078,7 +1138,13 @@ class CityRoom extends Room {
     return null;
   }
 
-  _scheduleBotReply(botId, text, playerName) {
+  // Bot 1+2: senderId is the id the reply is directed at (a player
+  // sessionId, or another bot id for bot-to-bot chatter). Chatting with
+  // a bot warms it toward a PLAYER (+1); the reply's tone follows the
+  // relationship tier (friendly -> warm lines, cold -> curt lines).
+  // `channel` is the broadcast channel ('world' default, 'nearby' for
+  // bot-to-bot chatter).
+  _scheduleBotReply(botId, text, playerName, senderId, channel) {
     const bot = this.bots.get(botId);
     const botPlayer = this.state.players.get(botId);
     if (!bot || !botPlayer) return;
@@ -1086,14 +1152,28 @@ class CityRoom extends Room {
     const timer = setTimeout(() => {
       this.pendingBotReplies.delete(timer);
       if (!this.state || !this.state.players.has(botId)) return;
-      const reply = BotBrain.respond(bot.personaId, text, playerName, bot.brain);
-      if (!reply) return; // bot stays silent sometimes
+      const bp = this.state.players.get(botId);
+      if (!bp || bp.anim === 'waiting') return; // ambulance victim: silent while down
+      // Task C: 5 s per-bot cooldown — a bot never answers two messages
+      // back-to-back (respond() stamps brain.lastSpokeAt on every
+      // spoken line). Checked before the relationship warm-up, so a
+      // skipped reply warms nothing either.
       const now = Date.now();
+      if (bot.brain.lastSpokeAt && now - bot.brain.lastSpokeAt < 5000) return;
+      // Chatting warms the bot toward a human player (bot-to-bot rels
+      // are warmed by the social tick, not here).
+      let tier = null;
+      if (senderId) {
+        if (!senderId.startsWith('bot-')) BotBrain.relAdjust(bot.rels, senderId, REL_CHAT_DELTA);
+        tier = BotBrain.relTier(BotBrain.relGet(bot.rels, senderId));
+      }
+      const reply = BotBrain.respond(bot.personaId, text, playerName, bot.brain, tier);
+      if (!reply) return; // bot stays silent sometimes
       botPlayer.chatBubble = reply.slice(0, 120);
       botPlayer.chatBubbleUntil = now + CHAT_BUBBLE_MS;
       this.broadcast('chat', {
         fromId: botId, fromName: botPlayer.name,
-        channel: 'world', text: reply, targetId: null, at: now,
+        channel: channel || 'world', text: reply, targetId: null, at: now,
       });
     }, delay);
     this.pendingBotReplies.add(timer);
@@ -1122,7 +1202,10 @@ class CityRoom extends Room {
     if (!msg || typeof msg !== 'object' || !player) return;
     if (msg.action === 'revive') {
       const target = msg.targetId ? this.state.players.get(msg.targetId) : null;
-      if (!target || !target.isFainted) {
+      // Bot 1+2: a doctor can also revive an ambulance-waiting victim
+      // (lying, not fainted) — but only before the ambulance picks them
+      // up; mid-ride the victim is out of reach.
+      if (!target || !(target.isFainted || target.anim === 'waiting')) {
         client.send('interact_error', { error: 'INVALID_TARGET' });
         return;
       }
@@ -1130,15 +1213,33 @@ class CityRoom extends Room {
         client.send('interact_error', { error: 'TOO_FAR' });
         return;
       }
+      if (target.anim === 'waiting') {
+        if (this._ambulancePhaseFor(msg.targetId) === 'toHospital') {
+          client.send('interact_error', { error: 'INVALID_TARGET' });
+          return;
+        }
+        this._cancelAmbulanceFor(msg.targetId, 'revived');
+      }
       // M4 (§18.5, PROPOSAL impl.): the client may attach the rhythm-tap
       // mini-game accuracy (0–100). >= 90% -> +20 HP on top of the locked
       // 30 HP floor. The bonus is bounded server-side (never above +20),
       // and the reward / cooldown / pair cap are unchanged.
       const bonusHp = M3.doctorMinigameBonus(
         (msg && typeof msg.minigamePct === 'number') ? msg.minigamePct : 0);
-      target.hp = M3.REVIVE_BASE_HP + bonusHp; target.stamina = 50; target.isFainted = false; target.anim = 'idle';
+      // A waiting victim keeps their (higher) HP; a fainted one comes
+      // back at the 30 HP floor + minigame bonus (same as before: hp 0).
+      target.hp = Math.max(target.hp, M3.REVIVE_BASE_HP + bonusHp);
+      target.stamina = 50; target.isFainted = false; target.anim = 'idle';
       const sv = this.survival.get(msg.targetId);
       if (sv) { sv.faintedUntil = 0; sv.faintedAt = 0; }
+      // Bot 1+2: bots nearby respect a doctor who revives someone (+1).
+      for (const [botId, bot] of this.bots) {
+        const bp = this.state.players.get(botId);
+        if (!bp || bp.anim === 'waiting') continue;
+        if (dist(bp.x, bp.y, target.x, target.y) <= NEARBY_RADIUS) {
+          BotBrain.relAdjust(bot.rels, client.sessionId, REL_REVIVE_DELTA);
+        }
+      }
       // M3 (§3.4.3): only a doctor gets the 25.000đ SYSTEM reward, with
       // anti-farm caps. Anyone can revive, but a non-doctor earns 0đ.
       const reward = this._doctorReviveReward(client.sessionId, msg.targetId);
@@ -2024,6 +2125,8 @@ class CityRoom extends Room {
       const p = this.state.players.get(botId);
       if (!p) continue;
       if (now < (this._npcDown.get(botId) || 0)) continue;
+      if (p.anim === 'waiting') continue; // ambulance victim: lying, not walking
+      this._botDodge(bot, p, now);
       this._wander(p, bot, dt);
     }
     for (const [npcId, w] of this.walkers) {
@@ -2055,6 +2158,25 @@ class CityRoom extends Room {
       }
       this._checkTrafficHits(now);
     }
+    // Ambulance (2026-11-28): drive dispatched ambulances toward their
+    // victims, carry them back to the hospital.
+    this._ambulanceTick(dt, now);
+  }
+
+  // Bot 1+2: DODGE — a traffic car approaching within 150px while the
+  // bot is on the road makes it hurry across (walker speed boost until
+  // it is off the road); on the sidewalk it waits before stepping out.
+  // Best-effort only; the knockdown logic is unchanged.
+  _botDodge(bot, p, now) {
+    const action = RoadNet.dodgeAction(p.x, p.y, this.traffic);
+    if (action === 'rush') {
+      if (!bot.dodging) { bot.dodging = true; bot.walker.speed = BOT_DODGE_RUSH_SPEED; }
+    } else if (action === 'wait') {
+      bot.walker.pauseUntil = Math.max(bot.walker.pauseUntil || 0, now + 1200);
+    } else if (bot.dodging && !RoadNet.inRoad(p.x, p.y)) {
+      bot.dodging = false;
+      bot.walker.speed = bot.walkSpeed;
+    }
   }
 
   _wander(p, bot, dt) {
@@ -2079,23 +2201,95 @@ class CityRoom extends Room {
   // amount). There is NO shipper bidding/auction (accept is
   // first-come-first-served, §6.2), so there is no auction to compare
   // against — best-pay selection among the existing mechanics only.
+  // Bot 1+2 (2026-11-28): the choice is SCORED by pay AND distance
+  // (M3.chooseBotJobScored); energy drains while working and the bot
+  // eats below the threshold; completed jobs grow virtual savings that
+  // buy vehicles (pay x1.30 / x2.00); a pickup-stage job is abandoned
+  // when a new offer scores 30% better.
   _botJobTick(now) {
     for (const [botId, bot] of this.bots) {
       const p = this.state.players.get(botId);
       if (!p) continue;
       if (now < (this._npcDown.get(botId) || 0)) continue; // knocked down: wait
+      if (p.anim === 'waiting') continue; // ambulance victim: no decisions while down
+      if (bot.cafeWith) continue; // walking to / at the cafe with a friend
+      // Eating: head to food, restore energy on arrival.
+      if (bot.eating) { this._advanceBotEating(botId, bot, p, now); continue; }
       if (!bot.job) {
+        if (bot.energy < BOT_EAT_THRESHOLD) { this._startBotEating(botId, bot, p, now); continue; }
         if (now < (bot.nextJobAt || 0)) continue;
         this._decideBotJob(botId, bot, p, now);
       } else {
+        // Energy drains while working.
+        bot.energy = Math.max(0, bot.energy - BOT_ENERGY_DRAIN);
         this._advanceBotJob(botId, bot, p, now);
+        // Re-score while still heading to pickup: switch if a much
+        // better offer appeared (never mid-delivery).
+        if (bot.job && bot.job.stage === 'pickup' && now >= (bot.job.nextRescoreAt || 0)) {
+          bot.job.nextRescoreAt = now + 10000;
+          this._maybeSwitchBotJob(botId, bot, p, now);
+        }
+      }
+    }
+  }
+
+  // Bot 1+2: NEEDS — a hungry bot (energy < 30) walks to the nearest
+  // food spot instead of taking a job, eats ~8 s there, energy back to
+  // 100. Gives up after 90 s stuck (partial restore) so it never hangs.
+  _startBotEating(botId, bot, p, now) {
+    const spot = M3.nearestFoodSpot(p.x, p.y);
+    bot.eating = { x: spot.x, y: spot.y, name: spot.name, startedAt: now };
+    bot.walker.bias = { x: spot.x, y: spot.y };
+    bot.walker.biasWeight = 0.9;
+    bot.walker.ignoreHome = true;
+    p.chatBubble = 'Đói quá, đi ăn đã!';
+    p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+  }
+  _advanceBotEating(botId, bot, p, now) {
+    const e = bot.eating;
+    if (now - e.startedAt > BOT_EAT_TIMEOUT_MS) {
+      bot.energy = Math.max(bot.energy, 60);
+      bot.eating = null;
+      bot.walker.bias = null;
+      bot.walker.ignoreHome = false;
+      return;
+    }
+    if (dist(p.x, p.y, e.x, e.y) <= BOT_EAT_ARRIVE_PX) {
+      bot.energy = 100;
+      bot.eating = null;
+      bot.walker.bias = null;
+      bot.walker.ignoreHome = false;
+      bot.walker.pauseUntil = now + 8000; // sit and eat ~8 s
+      p.chatBubble = 'No rồi, làm tiếp thôi!';
+      p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+    }
+  }
+
+  // Bot 1+2: a bot that takes a job another bot was already heading to
+  // "steals" it — the loser loses 2 relationship toward the taker and
+  // complains once (throttled 10 s).
+  _noteBotJobSteal(botId, kind, pickupX, pickupY, npcId, now) {
+    for (const [otherId, other] of this.bots) {
+      if (otherId === botId || !other.job) continue;
+      const same = kind === 'shipper'
+        ? (other.job.kind === 'shipper' && other.job.pickupX === pickupX && other.job.pickupY === pickupY)
+        : (other.job.kind === 'taxi' && other.job.npcId === npcId);
+      if (!same) continue;
+      BotBrain.relAdjust(other.rels, botId, REL_STEAL_DELTA);
+      if (now - (other.lastStealBubbleAt || 0) > 10000) {
+        other.lastStealBubbleAt = now;
+        const op = this.state.players.get(otherId);
+        if (op) {
+          op.chatBubble = 'Ê, đơn này tui thấy trước mà!';
+          op.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+        }
       }
     }
   }
 
   _decideBotJob(botId, bot, p, now) {
     const isNight = M3.isNightWorld(this.state.worldTime);
-    const shipper = M3.bestShipperPayFor(this.orderPool, isNight);
+    const shipper = M3.bestShipperPayFor(this.orderPool, isNight, bot.botVehicle);
     const customers = [];
     for (const [npcId, c] of this.taxiCustomers) {
       const n = this.state.npcs.get(npcId);
@@ -2103,36 +2297,69 @@ class CityRoom extends Room {
       customers.push({ npcId, x: n.x, y: n.y, destX: c.destX, destY: c.destY, poiName: c.poiName });
     }
     const taxi = M3.bestTaxiPayFor(customers, isNight);
-    const kind = M3.chooseBotJob(shipper, taxi);
+    const kind = M3.chooseBotJobScored(shipper, taxi, p.x, p.y, bot.botVehicle);
     bot.nextJobAt = now + 10000;
     if (!kind) return; // nothing available — stay idle, retry in 10 s
     const walker = bot.walker;
     walker.ignoreHome = true; // jobs can take the bot far from the plaza
     if (kind === 'shipper') {
+      const score = M3.botJobScore(shipper.pay, dist(p.x, p.y, shipper.pickupX, shipper.pickupY), bot.botVehicle);
       bot.job = {
         kind: 'shipper', stage: 'pickup',
         pickupX: shipper.pickupX, pickupY: shipper.pickupY,
         targetX: shipper.targetX, targetY: shipper.targetY,
         poiName: shipper.poiName, expectedPay: shipper.pay,
-        decidedAt: now,
+        decidedAt: now, score, nextRescoreAt: now + 10000,
       };
       walker.bias = { x: shipper.pickupX, y: shipper.pickupY };
       walker.biasWeight = 0.9;
       p.chatBubble = 'Đi giao hàng đây! (thưởng ~' + shipper.pay.toLocaleString('vi-VN') + 'đ)';
       p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+      this._noteBotJobSteal(botId, 'shipper', shipper.pickupX, shipper.pickupY, null, now);
     } else {
+      const score = M3.botJobScore(taxi.pay, dist(p.x, p.y, taxi.x, taxi.y), '');
       bot.job = {
         kind: 'taxi', stage: 'pickup',
         npcId: taxi.npcId,
         pickupX: taxi.x, pickupY: taxi.y,
         targetX: taxi.destX, targetY: taxi.destY,
         poiName: taxi.poiName, expectedPay: taxi.pay,
-        decidedAt: now,
+        decidedAt: now, score, nextRescoreAt: now + 10000,
       };
       walker.bias = { x: taxi.x, y: taxi.y };
       walker.biasWeight = 0.9;
       p.chatBubble = 'Đi chở khách đây! (thưởng ~' + taxi.pay.toLocaleString('vi-VN') + 'đ)';
       p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+      this._noteBotJobSteal(botId, 'taxi', 0, 0, taxi.npcId, now);
+    }
+  }
+
+  // Bot 1+2: re-score the best offer while heading to pickup; switch
+  // when a new offer scores 30% better than the current job. Never
+  // switches to the same target (same pickup / same customer).
+  _maybeSwitchBotJob(botId, bot, p, now) {
+    const isNight = M3.isNightWorld(this.state.worldTime);
+    const shipper = M3.bestShipperPayFor(this.orderPool, isNight, bot.botVehicle);
+    const customers = [];
+    for (const [npcId, c] of this.taxiCustomers) {
+      const n = this.state.npcs.get(npcId);
+      if (!n) continue;
+      customers.push({ npcId, x: n.x, y: n.y, destX: c.destX, destY: c.destY, poiName: c.poiName });
+    }
+    const taxi = M3.bestTaxiPayFor(customers, isNight);
+    const kind = M3.chooseBotJobScored(shipper, taxi, p.x, p.y, bot.botVehicle);
+    if (!kind) return;
+    const offer = kind === 'shipper' ? shipper : taxi;
+    const sameTarget = kind === 'shipper'
+      ? (bot.job.kind === 'shipper' && bot.job.pickupX === offer.pickupX && bot.job.pickupY === offer.pickupY)
+      : (bot.job.kind === 'taxi' && bot.job.npcId === offer.npcId);
+    if (sameTarget) return;
+    const newScore = M3.botJobScore(offer.pay,
+      kind === 'shipper' ? dist(p.x, p.y, offer.pickupX, offer.pickupY) : dist(p.x, p.y, offer.x, offer.y),
+      kind === 'shipper' ? bot.botVehicle : '');
+    if (newScore > (bot.job.score || 0) * BOT_JOB_SWITCH_MIN_GAIN) {
+      this._endBotJob(bot, p, now, false);
+      this._decideBotJob(botId, bot, p, now);
     }
   }
 
@@ -2155,7 +2382,7 @@ class CityRoom extends Room {
       } else if (dist(p.x, p.y, job.targetX, job.targetY) <= BOT_JOB_ARRIVE_PX) {
         p.chatBubble = 'Giao hàng xong! +' + job.expectedPay.toLocaleString('vi-VN') + 'đ';
         p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
-        this._endBotJob(bot, p, now);
+        this._endBotJob(bot, p, now, true);
       }
     } else if (job.kind === 'taxi') {
       if (job.stage === 'pickup') {
@@ -2176,16 +2403,125 @@ class CityRoom extends Room {
       } else if (dist(p.x, p.y, job.targetX, job.targetY) <= BOT_JOB_ARRIVE_PX) {
         p.chatBubble = 'Chở khách xong! +' + job.expectedPay.toLocaleString('vi-VN') + 'đ';
         p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
-        this._endBotJob(bot, p, now);
+        this._endBotJob(bot, p, now, true);
       }
     }
   }
 
-  _endBotJob(bot, p, now) {
+  // Bot 1+2: a completed job grows the bot's VIRTUAL savings (never
+  // real money). At 250.000đ the bot "buys" a bicycle (faster, shipper
+  // pay x1.30); at 1.000.000đ a motorbike (pay x2.00) — the LOCKED
+  // player prices and multipliers (§6.4). Announced in a bubble.
+  _endBotJob(bot, p, now, completed) {
+    if (completed && bot.job) {
+      bot.virtualSavings += bot.job.expectedPay || 0;
+      this._maybeBotBuyVehicle(bot, p, now || Date.now());
+    }
     bot.job = null;
     bot.nextJobAt = (now || Date.now()) + 8000 + Math.random() * 8000;
     bot.walker.bias = null;
     bot.walker.ignoreHome = false;
+  }
+  _maybeBotBuyVehicle(bot, p, now) {
+    if (!bot.botVehicle && bot.virtualSavings >= BOT_VEHICLE_BICYCLE) {
+      bot.botVehicle = 'bicycle';
+      bot.walkSpeed = Math.round(bot.baseSpeed * 1.3);
+      bot.walker.speed = bot.walkSpeed;
+      p.chatBubble = 'Tiết kiệm đủ tiền, tui mua xe đạp rồi nè!';
+      p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+    } else if (bot.botVehicle === 'bicycle' && bot.virtualSavings >= BOT_VEHICLE_MOTORBIKE) {
+      bot.botVehicle = 'motorbike';
+      bot.walkSpeed = Math.round(bot.baseSpeed * 1.8);
+      bot.walker.speed = bot.walkSpeed;
+      p.chatBubble = 'Lên đời xe máy rồi, chạy ship nhanh hơn nhiều!';
+      p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+    }
+  }
+
+  // Bot 1+2: SOCIAL — friendly bots (rel >= +3 both ways) invite each
+  // other to the cafe (walk there together, exchange lines on arrival);
+  // nearby non-cold bots sometimes chat (library lines, +1 rel each
+  // way, 20 s cooldown per pair). Cold pairs (rel <= -3) never chat.
+  // Called once per second from _secondTick.
+  _botSocialTick(now) {
+    const bots = [];
+    for (const [id, bot] of this.bots) {
+      const p = this.state.players.get(id);
+      if (!p || p.anim === 'waiting' || p.isFainted) continue;
+      if (now < (this._npcDown.get(id) || 0)) continue;
+      bots.push({ id, bot, p });
+    }
+    const pairKey = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+    // Cafe invites: two idle, friendly bots within 800px walk to the
+    // cafe together (5 min cooldown per pair).
+    for (let i = 0; i < bots.length; i++) {
+      for (let j = i + 1; j < bots.length; j++) {
+        const a = bots[i], b = bots[j];
+        if (a.bot.job || b.bot.job || a.bot.eating || b.bot.eating) continue;
+        if (a.bot.cafeWith || b.bot.cafeWith) continue;
+        if (BotBrain.relGet(a.bot.rels, b.id) < BotBrain.REL_FRIENDLY) continue;
+        if (BotBrain.relGet(b.bot.rels, a.id) < BotBrain.REL_FRIENDLY) continue;
+        const key = pairKey(a.id, b.id);
+        if (now < (this._botCafeCooldown.get(key) || 0)) continue;
+        if (dist(a.p.x, a.p.y, b.p.x, b.p.y) > 800) continue;
+        this._botCafeCooldown.set(key, now + BOT_CAFE_COOLDOWN_MS);
+        a.bot.cafeWith = b.id; b.bot.cafeWith = a.id;
+        a.bot.cafeUntil = now + BOT_CAFE_TIMEOUT_MS;
+        b.bot.cafeUntil = now + BOT_CAFE_TIMEOUT_MS;
+        a.bot.walker.bias = { x: CAFE_POS.x, y: CAFE_POS.y };
+        a.bot.walker.biasWeight = 0.9; a.bot.walker.ignoreHome = true;
+        b.bot.walker.bias = { x: CAFE_POS.x, y: CAFE_POS.y };
+        b.bot.walker.biasWeight = 0.9; b.bot.walker.ignoreHome = true;
+        a.p.chatBubble = 'Đi cà phê không?';
+        a.p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+      }
+    }
+    // Cafe arrival: both there -> exchange a line each (once, by the
+    // lower id), warm the relationship a little, then part ways.
+    for (const e of bots) {
+      if (!e.bot.cafeWith) continue;
+      const other = this.bots.get(e.bot.cafeWith);
+      const op = other ? this.state.players.get(e.bot.cafeWith) : null;
+      if (!other || !op) { e.bot.cafeWith = null; e.bot.walker.bias = null; continue; }
+      if (now > e.bot.cafeUntil) { e.bot.cafeWith = null; e.bot.walker.bias = null; continue; }
+      if (dist(e.p.x, e.p.y, CAFE_POS.x, CAFE_POS.y) <= BOT_CAFE_ARRIVE_PX &&
+          dist(op.x, op.y, CAFE_POS.x, CAFE_POS.y) <= BOT_CAFE_ARRIVE_PX) {
+        if (e.id < e.bot.cafeWith) {
+          const lineA = BotBrain.pickChatterLine(e.bot.personaId, other.personaId);
+          const lineB = BotBrain.pickChatterLine(other.personaId, e.bot.personaId);
+          e.p.chatBubble = lineA; e.p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+          this.broadcast('chat', { fromId: e.id, fromName: e.p.name, channel: 'nearby', text: lineA, targetId: null, at: now });
+          op.chatBubble = lineB; op.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+          this.broadcast('chat', { fromId: e.bot.cafeWith, fromName: op.name, channel: 'nearby', text: lineB, targetId: null, at: now });
+          BotBrain.relAdjust(e.bot.rels, e.bot.cafeWith, 0.5);
+          BotBrain.relAdjust(other.rels, e.id, 0.5);
+        }
+        e.bot.cafeWith = null; e.bot.walker.bias = null;
+      }
+    }
+    // Bot-to-bot chatter: nearby pairs exchange a line sometimes.
+    for (let i = 0; i < bots.length; i++) {
+      for (let j = i + 1; j < bots.length; j++) {
+        const a = bots[i], b = bots[j];
+        if (a.bot.cafeWith || b.bot.cafeWith) continue;
+        if (dist(a.p.x, a.p.y, b.p.x, b.p.y) > 300) continue;
+        if (BotBrain.relGet(a.bot.rels, b.id) <= BotBrain.REL_COLD) continue;
+        if (BotBrain.relGet(b.bot.rels, a.id) <= BotBrain.REL_COLD) continue;
+        const key = pairKey(a.id, b.id);
+        if (now < (this._botChatCooldown.get(key) || 0)) continue;
+        this._botChatCooldown.set(key, now + BOT_CHAT_COOLDOWN_MS);
+        if (Math.random() < 0.5) continue; // only sometimes
+        const line = BotBrain.pickChatterLine(a.bot.personaId, b.bot.personaId);
+        a.p.chatBubble = line; a.p.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+        this.broadcast('chat', { fromId: a.id, fromName: a.p.name, channel: 'nearby', text: line, targetId: null, at: now });
+        BotBrain.relAdjust(a.bot.rels, b.id, 1);
+        BotBrain.relAdjust(b.bot.rels, a.id, 1);
+        // 50% the other answers back after 1-3 s (normal reply path).
+        if (Math.random() < 0.5) {
+          this._scheduleBotReply(b.id, line, a.p.name, a.id, 'nearby');
+        }
+      }
+    }
   }
 
   // Animals wander freely around their home spot (mirror of the client's
@@ -2231,10 +2567,10 @@ class CityRoom extends Room {
       if (v.speed <= ACCIDENT_MIN_SPEED) continue;
       for (const [id, p] of this.state.players) {
         if (p.isFainted) continue;
+        if (p.anim === 'waiting') continue; // already down, ambulance on the way
         if (!RoadNet.inRoad(p.x, p.y)) continue;
         if (!RoadNet.hitVehicle(p.x, p.y, 16, v)) continue;
-        if (this.bots.has(id)) this._knockDownNpc(id, p.name, p.x, p.y, now);
-        else this._hitPlayer(id, p, v, now);
+        this._hitPlayer(id, p, v, now);
       }
       for (const [id, n] of this.state.npcs) {
         if (!RoadNet.inRoad(n.x, n.y)) continue;
@@ -2244,29 +2580,38 @@ class CityRoom extends Room {
     }
   }
 
-  // Player hit by traffic (exact user numbers, 2026-11-28): teleport to
-  // the hospital, lose 30% of CASH (not bank), lose 10 HP. NO hospital
-  // revive fee on top — the user specified only 30% money + 10 HP +
-  // hospital. A ridden vehicle is parked at the accident spot (like
-  // dismount) and any taxi ride ends with the fare so far. The active
-  // shipper order is KEPT (the player can walk back from the hospital).
-  // A hit that would drop HP to 0 or below is a normal faint instead: no
-  // teleport, no 30% loss — the faint flow (50% cash, 60 s, hospital fee)
-  // takes over within a second via _secondTick.
+  // Player hit by traffic (exact user numbers, 2026-11-28): lose 30% of
+  // CASH (not bank), lose 10 HP. NO hospital revive fee on top — the
+  // user specified only 30% money + 10 HP + hospital. A ridden vehicle
+  // is parked at the accident spot (like dismount) and any taxi ride
+  // ends with the fare so far. The active shipper order is KEPT (the
+  // player can walk back from the hospital). A hit that would drop HP
+  // to 0 or below is a normal faint instead: no 30% loss — the faint
+  // flow (50% cash, 60 s, hospital fee) takes over via _secondTick.
+  // Ambulance (2026-11-28): NO instant teleport any more — the victim
+  // lies down (anim 'waiting', cannot move) until the ambulance drives
+  // from the hospital gate, picks them up and drives them back to the
+  // hospital spawn (see _ambulanceTick). Bots go through the same
+  // waiting + ambulance flow but with NO penalty (they carry no cash
+  // and have no survival/faint flow — an HP loss could strand them
+  // fainted forever).
   _hitPlayer(sessionId, player, vehicle, now) {
     const last = this._accidentAt.get(sessionId) || 0;
     if (now - last < ACCIDENT_COOLDOWN_MS) return;
     this._accidentAt.set(sessionId, now);
-    if (player.hp <= ACCIDENT_HP_LOSS) {
+    const isBot = this.bots.has(sessionId);
+    if (!isBot && player.hp <= ACCIDENT_HP_LOSS) {
       player.hp = 0;
       console.log(`[city] ${player.name} hit by ${vehicle.kind} at lethal HP — fainting instead`);
       this.broadcast('accident', { playerId: sessionId, name: player.name, x: player.x, y: player.y, lethal: true, at: now });
       this._broadcastAccidentReaction(player.x, player.y, now, null);
       return;
     }
-    const lost = Math.floor(player.cash * ACCIDENT_CASH_PCT);
-    player.cash -= lost;
-    player.hp -= ACCIDENT_HP_LOSS;
+    const lost = isBot ? 0 : Math.floor(player.cash * ACCIDENT_CASH_PCT);
+    if (!isBot) {
+      player.cash -= lost;
+      player.hp -= ACCIDENT_HP_LOSS;
+    }
     const fromX = player.x, fromY = player.y;
     // Park the ridden vehicle where the accident happened (like dismount).
     const veh = this.vehicles.get(sessionId);
@@ -2283,16 +2628,24 @@ class CityRoom extends Room {
         if (ride.passengerId === sessionId) { this._completeTaxiRide(driverId, 'DROPOFF'); break; }
       }
     }
-    player.vehicleId = '';
-    this._syncVehicle(player);
-    player.x = HOSPITAL_SPAWN.x; player.y = HOSPITAL_SPAWN.y;
-    player.vx = 0; player.vy = 0; player.anim = 'idle';
+    if (isBot) {
+      // A bot's visual job ends here (it wakes at the hospital); its
+      // purchased vehicle is kept (only the ride visual is dropped).
+      const bot = this.bots.get(sessionId);
+      if (bot) this._endBotJob(bot, player, now, false);
+    } else {
+      player.vehicleId = '';
+      this._syncVehicle(player);
+    }
+    // Lie down and wait for the ambulance (no teleport any more).
+    player.vx = 0; player.vy = 0; player.anim = 'waiting';
     const econ = this.economy.get(sessionId);
     if (econ) this._econLog(econ, 'accident_loss', -lost, { cash_after: player.cash, hp: player.hp });
     this._schedulePersist(sessionId);
-    console.log(`[city] ${player.name} hit by ${vehicle.kind} — hospital, -${lost}đ (30%), -10 HP`);
-    this.broadcast('accident', { playerId: sessionId, name: player.name, x: fromX, y: fromY, lost, hp: player.hp, vehicleLeft, at: now });
+    console.log(`[city] ${player.name} hit by ${vehicle.kind} — waiting for ambulance, -${lost}đ (30%), -10 HP`);
+    this.broadcast('accident', { playerId: sessionId, name: player.name, x: fromX, y: fromY, lost, hp: player.hp, vehicleLeft, waiting: true, at: now });
     this._broadcastAccidentReaction(fromX, fromY, now, null);
+    this._dispatchAmbulanceFor(sessionId);
   }
 
   // NPC / bot / animal hit by traffic: falls down for 3 s, then recovers
@@ -2305,6 +2658,164 @@ class CityRoom extends Room {
     console.log(`[city] ${name} (${id}) knocked down by traffic — down 3 s`);
     this.broadcast('accident', { npcId: id, name, x, y, at: now });
     this._broadcastAccidentReaction(x, y, now, id);
+  }
+
+  // ---- AMBULANCE (2026-11-28) -------------------------------------
+  // One ambulance per victim, max 3 concurrent, extras queue. The
+  // ambulance never causes accidents (it is not in this.traffic) and
+  // drives at 240 px/s on the road network, so the wait scales with
+  // distance. If the victim is off-road it stops at the nearest road
+  // point and "carries" them the short gap (the victim rides lying
+  // down). A doctor reviving the victim before pickup cancels the
+  // dispatch; a faint mid-wait cancels it too.
+  _createAmbulance(victimId, now) {
+    const id = 'amb-' + (++this._ambulanceSeq);
+    const amb = {
+      id, victimId, phase: 'dispatching',
+      x: AMB_GATE.x, y: AMB_GATE.y, heading: -Math.PI / 2,
+      dispatchAt: now, waypoints: null, wp: 0,
+    };
+    this.ambulances.set(id, amb);
+    this._waitingAmbulance.set(victimId, id);
+    return amb;
+  }
+  _dispatchAmbulanceFor(victimId) {
+    const now = Date.now();
+    const active = [...this.ambulances.values()].filter(a => a.phase !== 'returning').length;
+    if (active < AMB_MAX_CONCURRENT) {
+      this._createAmbulance(victimId, now);
+      const v = this.state.players.get(victimId);
+      if (v) {
+        v.chatBubble = 'Xe cứu thương đang đến...';
+        v.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+      }
+    } else if (!this._ambulanceQueue.includes(victimId)) {
+      this._ambulanceQueue.push(victimId);
+      const v = this.state.players.get(victimId);
+      if (v) {
+        v.chatBubble = 'Xe cứu thương đang bận, chờ chút...';
+        v.chatBubbleUntil = now + CHAT_BUBBLE_MS;
+      }
+    }
+  }
+  _maybeDispatchQueued(now) {
+    while (this._ambulanceQueue.length) {
+      const active = [...this.ambulances.values()].filter(a => a.phase !== 'returning').length;
+      if (active >= AMB_MAX_CONCURRENT) break;
+      const victimId = this._ambulanceQueue.shift();
+      const v = this.state.players.get(victimId);
+      if (!v || v.anim !== 'waiting') continue;
+      this._createAmbulance(victimId, now);
+    }
+  }
+  _ambulancePhaseFor(victimId) {
+    const ambId = this._waitingAmbulance.get(victimId);
+    if (!ambId) return null;
+    const amb = this.ambulances.get(ambId);
+    return amb ? amb.phase : null;
+  }
+  // Cancel a dispatch (doctor revived the victim, or the victim
+  // fainted / left): the ambulance returns to the gate and frees up.
+  // `reason` is 'revived' | 'fainted' | 'left' | 'done'.
+  _cancelAmbulanceFor(victimId, reason) {
+    const ambId = this._waitingAmbulance.get(victimId);
+    if (!ambId) return;
+    this._waitingAmbulance.delete(victimId);
+    this._ambulanceQueue = this._ambulanceQueue.filter(id => id !== victimId);
+    const amb = this.ambulances.get(ambId);
+    if (!amb) return;
+    if (amb.phase === 'returning' || reason === 'done') {
+      this._removeAmbulance(amb, 'cancelled');
+      return;
+    }
+    amb.phase = 'returning';
+    amb.waypoints = RoadNet.findRoadPath(amb.x, amb.y, AMB_GATE.x, AMB_GATE.y);
+    amb.wp = 0;
+    amb.victimId = null;
+    this.broadcast('ambulance', { ambId: amb.id, phase: 'cancelled', victimId, at: Date.now() });
+    this._maybeDispatchQueued(Date.now());
+  }
+  _removeAmbulance(amb, phase) {
+    this.ambulances.delete(amb.id);
+    this.broadcast('ambulance', { ambId: amb.id, phase, at: Date.now() });
+    this._maybeDispatchQueued(Date.now());
+  }
+  // A bot that rode the ambulance resets to its normal walker routine
+  // at the hospital (no job, full energy, ready to work).
+  _resetBotWalker(botId, bot, p) {
+    p.anim = 'idle';
+    bot.job = null;
+    bot.eating = null;
+    bot.cafeWith = null;
+    bot.energy = 100;
+    bot.walker.bias = null;
+    bot.walker.ignoreHome = false;
+    bot.walker.speed = bot.walkSpeed;
+    bot.nextJobAt = Date.now() + 5000;
+  }
+  _advanceAmbulance(amb, dt, now) {
+    if (!amb.waypoints || amb.wp >= amb.waypoints.length) return true;
+    const target = amb.waypoints[amb.wp];
+    const d = dist(amb.x, amb.y, target.x, target.y);
+    const step = AMB_SPEED * dt;
+    if (d <= step) {
+      amb.x = target.x; amb.y = target.y;
+      amb.wp++;
+      return amb.wp >= amb.waypoints.length;
+    }
+    amb.heading = Math.atan2(target.y - amb.y, target.x - amb.x);
+    amb.x += Math.cos(amb.heading) * step;
+    amb.y += Math.sin(amb.heading) * step;
+    return false;
+  }
+  _ambulanceTick(dt, now) {
+    for (const amb of [...this.ambulances.values()]) {
+      const victim = amb.victimId ? this.state.players.get(amb.victimId) : null;
+      if (amb.phase === 'dispatching') {
+        if (now - amb.dispatchAt < AMB_DISPATCH_DELAY_MS) continue;
+        if (!victim || victim.anim !== 'waiting') {
+          if (amb.victimId) this._cancelAmbulanceFor(amb.victimId, 'fainted');
+          continue;
+        }
+        // Drive the gate -> victim leg once; then wait at the road edge
+        // while the victim is carried the short gap.
+        if (!amb.waypoints) amb.waypoints = RoadNet.findRoadPath(AMB_GATE.x, AMB_GATE.y, victim.x, victim.y);
+        if (this._advanceAmbulance(amb, dt, now)) {
+          amb.phase = 'toHospital';
+          const back = RoadNet.findRoadPath(victim.x, victim.y, AMB_GATE.x, AMB_GATE.y);
+          // The victim rides lying down, glued to the ambulance.
+          amb.waypoints = back; amb.wp = 0;
+          victim.x = amb.x; victim.y = amb.y;
+          this.broadcast('ambulance', { ambId: amb.id, phase: 'picked_up', victimId: amb.victimId, at: now });
+          console.log(`[city] ambulance ${amb.id} picked up ${victim.name}`);
+        }
+      } else if (amb.phase === 'toHospital') {
+        if (!victim) { this._removeAmbulance(amb, 'cancelled'); continue; }
+        if (victim.anim !== 'waiting') { this._cancelAmbulanceFor(amb.victimId, 'revived'); continue; }
+        if (this._advanceAmbulance(amb, dt, now)) {
+          // Arrived at the hospital gate: drop the victim at the spawn.
+          victim.x = HOSPITAL_SPAWN.x; victim.y = HOSPITAL_SPAWN.y;
+          victim.vx = 0; victim.vy = 0; victim.anim = 'idle';
+          const bot = this.bots.get(amb.victimId);
+          if (bot) this._resetBotWalker(amb.victimId, bot, victim);
+          this.broadcast('ambulance', { ambId: amb.id, phase: 'arrived', victimId: amb.victimId, at: now });
+          console.log(`[city] ambulance ${amb.id} delivered ${victim.name} to hospital`);
+          const vid = amb.victimId;
+          this._waitingAmbulance.delete(vid);
+          amb.victimId = null;
+          amb.phase = 'returning';
+          amb.waypoints = [{ x: AMB_GATE.x, y: AMB_GATE.y }];
+          amb.wp = 0;
+        } else {
+          // Victim rides lying down, glued to the ambulance.
+          victim.x = amb.x; victim.y = amb.y;
+        }
+      } else if (amb.phase === 'returning') {
+        if (this._advanceAmbulance(amb, dt, now)) {
+          this._removeAmbulance(amb, 'done');
+        }
+      }
+    }
   }
 
   // Phase C: EVENT REACTIONS — walkers within REACT_RADIUS of an
@@ -2379,6 +2890,8 @@ class CityRoom extends Room {
     }
     // Phase C: bot job choice — idle bots decide, working bots advance.
     this._botJobTick(now);
+    // Bot 1+2: bot social life — cafe invites + bot-to-bot chatter.
+    this._botSocialTick(now);
 
     for (const [id, p] of this.state.players) {
       // Expire chat bubbles.
@@ -2418,6 +2931,9 @@ class CityRoom extends Room {
         } else sv.regenAcc = 0;
       }
       if (p.hp <= 0) {
+        // Ambulance (2026-11-28): fainting mid-wait cancels the dispatch
+        // — the faint flow (50% cash, 60 s, hospital fee) takes over.
+        if (p.anim === 'waiting') this._cancelAmbulanceFor(id, 'fainted');
         p.hp = 0; p.isFainted = true; p.anim = 'fainted'; p.vx = 0; p.vy = 0;
         sv.faintedUntil = now + FAINT_SECONDS * 1000;
         sv.faintedAt = now;
@@ -2489,7 +3005,7 @@ class CityRoom extends Room {
       if (now < bot.nextProactiveAt) continue;
       bot.nextProactiveAt = now + randRange(20000, 40000);
       const bp = this.state.players.get(botId);
-      if (!bp) continue;
+      if (!bp || bp.anim === 'waiting') continue; // ambulance victim: silent while down
       let humanNear = false;
       for (const [id, p] of this.state.players) {
         if (this.bots.has(id)) continue;

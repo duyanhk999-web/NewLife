@@ -268,16 +268,19 @@
   // the best FREE shipper slot vs the best WAITING taxi customer, and
   // take the higher expected pay. There is NO shipper bidding/auction
   // (accept is first-come-first-served, §6.2), so nothing to bid on.
-  // Bots walk (vehicleId '' -> x1.00 pay multiplier) and never lock a
-  // real order slot or touch the real economy — the job is visual only.
+  // Bots never lock a real order slot or touch the real economy — the
+  // job is visual only.
+  // Bot 1+2 (2026-11-28): bestShipperPayFor takes the bot's vehicle
+  // ('' = walk x1.00, 'bicycle' x1.30, 'motorbike' x2.00 — LOCKED §6.4)
+  // so a bot that saved up for a vehicle sees its higher pay.
   // slots: [{pickupX, pickupY, targetX, targetY, lockedBy, poiName}]
   //   -> {pay, pickupX, pickupY, targetX, targetY, poiName} | null
-  function bestShipperPayFor(slots, isNight) {
+  function bestShipperPayFor(slots, isNight, vehicleId) {
     var best = null;
     for (var i = 0; i < (slots || []).length; i++) {
       var s = slots[i];
       if (!s || s.lockedBy) continue;
-      var pay = deliveryRewardFor(dist(s.pickupX, s.pickupY, s.targetX, s.targetY), isNight, '');
+      var pay = deliveryRewardFor(dist(s.pickupX, s.pickupY, s.targetX, s.targetY), isNight, vehicleId || '');
       if (!best || pay > best.pay) {
         best = { pay: pay, pickupX: s.pickupX, pickupY: s.pickupY,
           targetX: s.targetX, targetY: s.targetY, poiName: s.poiName || null };
@@ -305,6 +308,48 @@
     if (!shipper && !taxi) return null;
     if (shipper && (!taxi || shipper.pay >= taxi.pay)) return 'shipper';
     return 'taxi';
+  }
+
+  // ---- Bot 1+2 (2026-11-28): smarter job scoring ----
+  // A job's value is pay per effort: the expected pay (with the bot's
+  // vehicle multiplier for shipper work) divided by (1 + distance in
+  // km). A nearer decent-paying job beats a far high-paying one:
+  // 20.000đ at 500px scores 13333, 22.000đ at 4000px scores 4400.
+  // Taxi fares have no vehicle multiplier (walk to the customer either
+  // way), but the walk to the customer still costs distance.
+  function botJobScore(pay, distPx, vehicleId) {
+    var mult = shipperPayMultiplier(vehicleId || '');
+    return (pay * mult) / (1 + (distPx || 0) / 1000);
+  }
+  // Scored choice: shipper/taxi are the best-offer objects from
+  // bestShipperPayFor / bestTaxiPayFor (shipper has pickupX/pickupY,
+  // taxi has x/y). Tie -> shipper; both null -> null. When botX/botY
+  // are not given it degrades to the raw-pay chooseBotJob.
+  function chooseBotJobScored(shipper, taxi, botX, botY, vehicleId) {
+    if (botX === undefined || botY === undefined) return chooseBotJob(shipper, taxi);
+    var sScore = null, tScore = null;
+    if (shipper) sScore = botJobScore(shipper.pay, dist(botX, botY, shipper.pickupX, shipper.pickupY), vehicleId);
+    if (taxi) tScore = botJobScore(taxi.pay, dist(botX, botY, taxi.x, taxi.y), '');
+    if (sScore === null && tScore === null) return null;
+    if (sScore !== null && (tScore === null || sScore >= tScore)) return 'shipper';
+    return 'taxi';
+  }
+
+  // ---- Bot 1+2 (2026-11-28): food spots for the bot needs system ----
+  // Where a hungry bot goes to eat: the shop, the market, the cafe.
+  var FOOD_SPOTS = [
+    { id: 'shop', name: 'Cửa Hàng Tiện Lợi 24/7', x: 3225, y: 1565 },
+    { id: 'market', name: 'Chợ', x: 4155, y: 4065 },
+    { id: 'cafe', name: 'Quán Cà Phê', x: 2760, y: 4380 }
+  ];
+  function nearestFoodSpot(x, y) {
+    var best = null, bestD = Infinity;
+    for (var i = 0; i < FOOD_SPOTS.length; i++) {
+      var s = FOOD_SPOTS[i];
+      var d = dist(x, y, s.x, s.y);
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return { id: best.id, name: best.name, x: best.x, y: best.y, distance: bestD };
   }
 
   // §6.2: random delivery point near a POI (open ground, not inside a
@@ -502,6 +547,8 @@
     scheduleSpots: scheduleSpots,
     bestShipperPayFor: bestShipperPayFor, bestTaxiPayFor: bestTaxiPayFor,
     chooseBotJob: chooseBotJob,
+    botJobScore: botJobScore, chooseBotJobScored: chooseBotJobScored,
+    FOOD_SPOTS: FOOD_SPOTS, nearestFoodSpot: nearestFoodSpot,
     doctorRewardCheck: doctorRewardCheck, collusionFlagged: collusionFlagged,
     vehicleSpeed: vehicleSpeed, speedWithHunger: speedWithHunger,
     vehicleCapacityKg: vehicleCapacityKg, vehiclePrice: vehiclePrice,

@@ -302,7 +302,7 @@
   var MOTORBIKE_TYPES = [
     'scooter_red', 'cub_green', 'scooter_white', 'cub_red', 'scooter_brown', 'cub_blue'
   ];
-  var SIZE = { car: 100, motorbike: 56 };
+  var SIZE = { car: 100, motorbike: 56, ambulance: 100 };
   var APPROACH_AXIS = function (a, b) { return a.y === b.y ? 'h' : 'v'; };
   function lanePoint(fromId, toId, s) {
     var a = NODES[fromId], b = NODES[toId];
@@ -488,6 +488,62 @@
     return list;
   }
 
+  function nearestNode(x, y) {
+    var best = null, bd = Infinity;
+    Object.keys(NODES).forEach(function (id) {
+      var n = NODES[id];
+      var d = Math.hypot(n.x - x, n.y - y);
+      if (d < bd) { bd = d; best = id; }
+    });
+    return best;
+  }
+  // Ambulance routing (2026-11-28): BFS over the road graph (NODES arms)
+  // from the node nearest (fromX, fromY) to the node nearest (toX, toY).
+  // Returns waypoints [{x,y}, ...] starting at the exact start and
+  // ending at the exact end (legs off the graph — e.g. hospital gate to
+  // the spawn — are short straight drives). [] when no path exists.
+  function findRoadPath(fromX, fromY, toX, toY) {
+    var start = nearestNode(fromX, fromY), goal = nearestNode(toX, toY);
+    if (!start || !goal) return [];
+    var prev = {}, seen = {}, queue = [start];
+    seen[start] = true;
+    while (queue.length) {
+      var cur = queue.shift();
+      if (cur === goal) break;
+      var arms = NODES[cur].arms;
+      Object.keys(arms).forEach(function (d) {
+        var nxt = arms[d];
+        if (!seen[nxt]) { seen[nxt] = true; prev[nxt] = cur; queue.push(nxt); }
+      });
+    }
+    if (!seen[goal]) return [];
+    var path = [goal], c = goal;
+    while (c !== start) { c = prev[c]; path.unshift(c); }
+    var pts = [{ x: fromX, y: fromY }];
+    path.forEach(function (id) { pts.push({ x: NODES[id].x, y: NODES[id].y }); });
+    pts.push({ x: toX, y: toY });
+    return pts;
+  }
+  // Bot dodge (2026-11-28): a traffic car within 150px heading toward
+  // the bot (speed > 30) triggers a reaction. On the road -> 'rush'
+  // (hurry across); on the sidewalk near a road -> 'wait' (don't step
+  // out yet); anywhere else, or no approaching car -> null.
+  // vehicles: [{x, y, heading, speed}].
+  function dodgeAction(x, y, vehicles) {
+    for (var i = 0; i < (vehicles || []).length; i++) {
+      var v = vehicles[i];
+      if (!v || (v.speed || 0) <= 30) continue;
+      var dx = x - v.x, dy = y - v.y;
+      if (Math.hypot(dx, dy) > 150) continue;
+      var approaching = (dx * Math.cos(v.heading) + dy * Math.sin(v.heading)) > 0;
+      if (!approaching) continue;
+      if (inRoad(x, y)) return 'rush';
+      if (inSidewalk(x, y)) return 'wait';
+      return null;
+    }
+    return null;
+  }
+
   return {
     MAP: MAP, ROAD_W: ROAD_W, SIDEWALK_W: SIDEWALK_W, LANE: LANE, CROSS_W: CROSS_W, STOP_D: STOP_D,
     CENTER: CENTER, PLAZA: PLAZA, NODES: NODES, SEGMENTS: SEGMENTS, SIGNALS: SIGNALS,
@@ -497,6 +553,7 @@
     createTraffic: createTraffic, stepTraffic: stepTraffic, mulberry32: mulberry32,
     DEC: DEC, ACC: ACC, brakingDistance: brakingDistance, hitVehicle: hitVehicle,
     TRAFFIC_COUNT: TRAFFIC_COUNT, TRAFFIC_SEED: TRAFFIC_SEED, CAR_COLORS: CAR_COLORS, MOTORBIKE_TYPES: MOTORBIKE_TYPES,
-    SIZE: SIZE
+    SIZE: SIZE,
+    nearestNode: nearestNode, findRoadPath: findRoadPath, dodgeAction: dodgeAction
   };
 });

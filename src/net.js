@@ -9,7 +9,9 @@
      onVehicleAdded(v) / onVehicleChanged(v) / onVehicleRemoved(id)
        (server-authoritative traffic, 2026-11-28)
      onAccident(msg)    {playerId|npcId, name, x, y, lost?, hp?,
-                         vehicleLeft?, lethal?, at} (traffic accident)
+                         vehicleLeft?, lethal?, waiting?, at} (traffic accident)
+     onAmbulance(msg)   Bot 1+2 {ambId, phase:'picked_up'|'arrived'|
+                         'cancelled'|'done', victimId?, at} (ambulance run)
      onChatMessage(msg)  {fromId, fromName, channel, text, targetId, at}
      onChatError(err)    {error}
      onInteractError(err){error, action?}
@@ -350,9 +352,13 @@
       room.onMessage('taxi_result', function (msg) { self._call('onTaxiResult', msg); });
       room.onMessage('motel_result', function (msg) { self._call('onMotelResult', msg); });
       // Traffic accident (2026-11-28): {playerId|npcId, name, x, y,
-      // lost?, hp?, vehicleLeft?, lethal?, at} — main.js shows VFX/SFX +
-      // chat/bubble.
+      // lost?, hp?, vehicleLeft?, lethal?, waiting?, at} — main.js shows
+      // VFX/SFX + chat/bubble.
       room.onMessage('accident', function (msg) { self._call('onAccident', msg); });
+      // Bot 1+2 ambulance (2026-11-28): {ambId, phase, victimId?, at} —
+      // main.js draws/removes the ambulance sprite + clears the waiting
+      // banner on arrival/cancel.
+      room.onMessage('ambulance', function (msg) { self._call('onAmbulance', msg); });
       // Phase C: accident reactions — {npcs:[{npcId, line}], x, y, at}.
       // Nearby walkers pause, face the spot and show the reaction line.
       room.onMessage('npc_react', function (msg) { self._call('onNpcReact', msg); });

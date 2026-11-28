@@ -15,7 +15,13 @@
    Phase C (2026-11-28): pure BotBrain tiers/time lines + M3 schedule/bot
    job helpers; live talk-tier progression (8 talks), accident reactions
    (via the env-gated '__test_react' hook), and bot job choice (a bot
-   working far from the plaza / showing a job bubble). */
+   working far from the plaza / showing a job bubble).
+   Bot 1+2 (2026-11-28): keyword chat library (live bot reply to a
+   keyword message), ambulance transport (accident -> waiting -> pickup
+   -> hospital arrival, penalty numbers, move blocked while waiting,
+   doctor revive cancels the dispatch — via '__test_accident'). The
+   real-car accident test now expects the ambulance flow, not the old
+   instant teleport. */
 process.env.DTA_ALLOW_TEST = '1';
 const { Client } = require('colyseus.js');
 const { start } = require('../index');
@@ -58,6 +64,8 @@ async function main() {
   const vehicleResultsA = [], taxiResultsA = [], motelResultsA = [], econResultsA = [], faintedMsgs = [];
   // Traffic accident collector (2026-11-28).
   const accidentMsgs = [];
+  // Bot 1+2 ambulance collector (picked_up / arrived / cancelled / done).
+  const ambulanceMsgs = [];
   // Phase C accident-reaction collector.
   const reactMsgs = [];
   const statePlayer = (room, sid) => {
@@ -235,8 +243,10 @@ async function main() {
     roomA.onMessage('fainted', (m) => faintedMsgs.push(m));
     roomB.onMessage('fainted', (m) => faintedMsgs.push(m));
     roomA.onMessage('accident', (m) => accidentMsgs.push(m));
+    roomA.onMessage('ambulance', (m) => ambulanceMsgs.push(m)); // Bot 1+2
     roomA.onMessage('npc_react', (m) => reactMsgs.push(m)); // Phase C reactions
     roomB.onMessage('accident', (m) => accidentMsgs.push(m));
+    roomB.onMessage('ambulance', (m) => ambulanceMsgs.push(m)); // Bot 1+2
     roomB.onMessage('job_result', (m) => jobResultsB.push(m));
     roomB.onMessage('revived', (m) => revivedMsgs.push(m));
     roomB.onMessage('interact_error', () => {});
@@ -967,7 +977,9 @@ async function main() {
     // Accident: place A 55px ahead of the fastest car (in front of its
     // nose — well inside the braking distance) and wait for the hit.
     // Retry up to 3 times: the car may turn or stop at a light first.
-    // Penalty (exact user numbers): hospital, -30% cash, -10 HP.
+    // Penalty (exact user numbers): -30% cash, -10 HP, NO fee. Bot 1+2:
+    // NO instant teleport any more — the victim waits (anim 'waiting')
+    // until the ambulance drives them to the hospital.
     let accOk = false;
     for (let attempt = 0; attempt < 3 && !accOk; attempt++) {
       let fv = null;
@@ -977,15 +989,24 @@ async function main() {
       accidentMsgs.length = 0;
       await testSet(roomA, { x: ax, y: ay, hp: 100, cash: 100000, bank: 0 });
       accOk = await waitForMsg(accidentMsgs,
-        (m) => m.playerId === roomA.sessionId && m.lost === 30000, 4000);
+        (m) => m.playerId === roomA.sessionId && m.lost === 30000 && m.waiting === true, 4000);
       if (!accOk) await testSet(roomA, { hp: 100, cash: 100000 });
     }
     await sleep(300);
     const pAcc = statePlayer(roomA, roomA.sessionId);
-    check('traffic accident: hit by a car -> hospital, -30% cash, -10 HP',
-      accOk && pAcc && pAcc.cash === 70000 && pAcc.hp === 90
-        && Math.hypot(pAcc.x - 4125, pAcc.y - 1890) < 5,
-      pAcc ? `cash=${pAcc.cash} hp=${pAcc.hp} at (${pAcc.x.toFixed(0)},${pAcc.y.toFixed(0)})` : 'no state');
+    check('traffic accident: hit by a car -> waiting, -30% cash, -10 HP, no teleport',
+      accOk && pAcc && pAcc.cash === 70000 && pAcc.hp === 90 && pAcc.anim === 'waiting',
+      pAcc ? `cash=${pAcc.cash} hp=${pAcc.hp} anim=${pAcc.anim} at (${pAcc.x.toFixed(0)},${pAcc.y.toFixed(0)})` : 'no state');
+    // The ambulance then drives the victim to the hospital (2 s dispatch
+    // + up to ~15 s each way at 240 px/s from the far corner).
+    const ambArrived = await waitForMsg(ambulanceMsgs,
+      (m) => m.phase === 'arrived' && m.victimId === roomA.sessionId, 60000);
+    await sleep(300);
+    const pAcc2 = statePlayer(roomA, roomA.sessionId);
+    check('ambulance: victim delivered to hospital spawn, can move again',
+      ambArrived && pAcc2 && pAcc2.anim === 'idle'
+        && Math.hypot(pAcc2.x - 4125, pAcc2.y - 1890) < 5,
+      pAcc2 ? `anim=${pAcc2.anim} at (${pAcc2.x.toFixed(0)},${pAcc2.y.toFixed(0)})` : 'no state');
 
     // ---- Phase C live: bot job choice ----
     // Bots decide within ~3-13 s of room start and then walk to far
@@ -1006,6 +1027,96 @@ async function main() {
       } catch (e) { /* state not ready yet */ }
     }
     check('Phase C bot job choice: a bot works far from the plaza / shows a job bubble', botJobOk, botJobDetail);
+
+    // ---- Bot 1+2 live: keyword chat library ----
+    // A sends a world message with a keyword ('trời mưa rồi'); a bot
+    // answers within ~6 s with a line from the rain group. Retry up to
+    // 3 times: the answering bot may be inside its 5 s cooldown, or the
+    // random pick may land on a bot that just spoke.
+    const rainGroup = BotBrain.KEYWORD_GROUPS.find((g) => g.id === 'rain');
+    let kwOk = false, kwDetail = '';
+    for (let attempt = 0; attempt < 3 && !kwOk; attempt++) {
+      botReplies.length = 0;
+      roomA.send('chat', { channel: 'world', text: 'trời mưa rồi' });
+      kwOk = await waitFor(() => botReplies.some((m) => rainGroup.replies.includes(m.text)), 6000);
+      if (kwOk) {
+        const m = botReplies.find((mm) => rainGroup.replies.includes(mm.text));
+        kwDetail = `${m.fromName}: "${m.text}"`;
+      } else await sleep(500);
+    }
+    check('Bot 1+2 keyword library: bot answers "trời mưa rồi" with a rain line', kwOk, kwDetail);
+
+    // ---- Bot 1+2 live: ambulance via __test_accident (near the gate) ----
+    // Teleport A onto the road by the hospital (3630,2000), force the
+    // accident: penalty + waiting + dispatch; moves are blocked while
+    // waiting; pickup then arrival at the hospital spawn.
+    await testSet(roomA, { x: 3630, y: 2000, hp: 100, cash: 100000, bank: 0 });
+    accidentMsgs.length = 0; ambulanceMsgs.length = 0;
+    roomA.send('__test_accident', {});
+    const acc2Ok = await waitForMsg(accidentMsgs,
+      (m) => m.playerId === roomA.sessionId && m.lost === 30000 && m.waiting === true, 5000);
+    await sleep(300);
+    const pW = statePlayer(roomA, roomA.sessionId);
+    check('Bot 1+2 __test_accident: waiting + -30% cash + -10 HP',
+      acc2Ok && pW && pW.cash === 70000 && pW.hp === 90 && pW.anim === 'waiting',
+      pW ? `cash=${pW.cash} hp=${pW.hp} anim=${pW.anim}` : 'no state');
+    // Moves are blocked while waiting (10 move messages, position frozen).
+    if (pW) {
+      const wx = pW.x, wy = pW.y;
+      let seq2 = 200000;
+      for (let i = 0; i < 10; i++) {
+        roomA.send('move', { seq: ++seq2, dx: 1, dy: 0, sprint: false });
+        await sleep(50);
+      }
+      await sleep(300);
+      const pW2 = statePlayer(roomA, roomA.sessionId);
+      check('Bot 1+2 waiting victim cannot move',
+        !!pW2 && Math.hypot(pW2.x - wx, pW2.y - wy) < 5,
+        pW2 ? `moved ${Math.hypot(pW2.x - wx, pW2.y - wy).toFixed(1)}px` : 'no state');
+    } else {
+      check('Bot 1+2 waiting victim cannot move', false, 'no waiting state');
+    }
+    const pickedUp = await waitForMsg(ambulanceMsgs,
+      (m) => m.phase === 'picked_up' && m.victimId === roomA.sessionId, 15000);
+    check('Bot 1+2 ambulance picks the victim up', pickedUp);
+    const arrived2 = await waitForMsg(ambulanceMsgs,
+      (m) => m.phase === 'arrived' && m.victimId === roomA.sessionId, 15000);
+    await sleep(300);
+    const pW3 = statePlayer(roomA, roomA.sessionId);
+    check('Bot 1+2 ambulance delivers to hospital spawn, victim idle again',
+      arrived2 && pW3 && pW3.anim === 'idle'
+        && Math.hypot(pW3.x - 4125, pW3.y - 1890) < 5,
+      pW3 ? `anim=${pW3.anim} at (${pW3.x.toFixed(0)},${pW3.y.toFixed(0)})` : 'no state');
+
+    // ---- Bot 1+2 live: doctor revive cancels the ambulance ----
+    // Far spot (plaza, ~12 s drive) so the revive lands before pickup:
+    // A waits, B teleports next to A and revives; the dispatch is
+    // cancelled and A walks away with the higher HP kept (90, not 30).
+    await testSet(roomA, { x: 2430, y: 2650, hp: 100, cash: 100000, bank: 0 });
+    accidentMsgs.length = 0; ambulanceMsgs.length = 0; revivedMsgs.length = 0;
+    roomA.send('__test_accident', {});
+    const acc3Ok = await waitForMsg(accidentMsgs,
+      (m) => m.playerId === roomA.sessionId && m.waiting === true, 5000);
+    if (acc3Ok) {
+      const pA3 = statePlayer(roomA, roomA.sessionId);
+      if (pA3) {
+        await testSet(roomB, { x: pA3.x + 60, y: pA3.y });
+        roomB.send('interact', { action: 'revive', targetId: roomA.sessionId });
+        const reviveOk = await waitForMsg(revivedMsgs,
+          (m) => m.targetId === roomA.sessionId, 5000);
+        const cancelled = await waitForMsg(ambulanceMsgs,
+          (m) => m.phase === 'cancelled' && m.victimId === roomA.sessionId, 5000);
+        await sleep(300);
+        const pA3b = statePlayer(roomA, roomA.sessionId);
+        check('Bot 1+2 doctor revive cancels the ambulance, victim keeps HP 90',
+          reviveOk && cancelled && pA3b && pA3b.anim === 'idle' && pA3b.hp === 90,
+          pA3b ? `anim=${pA3b.anim} hp=${pA3b.hp}` : 'no state');
+      } else {
+        check('Bot 1+2 doctor revive cancels the ambulance, victim keeps HP 90', false, 'no state');
+      }
+    } else {
+      check('Bot 1+2 doctor revive cancels the ambulance, victim keeps HP 90', false, 'no accident');
+    }
   } catch (err) {
     console.log('FAIL - test crashed:', err && err.message);
     failures += 1;

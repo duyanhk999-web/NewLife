@@ -12,6 +12,15 @@
      pickTalkLine(persona, tier, period, avoid, rnd) -> tiered/time line
      pickReactLine(persona, avoid, rnd) -> accident reaction line
      PERSONAS -> [{id, name, avatar, color, lines, ...}]
+   Bot 1+2 (2026-11-28):
+     KEYWORD_GROUPS -> [{id, keys[], replies[]}] (~42 groups, Task C)
+     findKeywordReply(norm, persona, avoid, rnd) -> line | null
+     replyFromGroup(groupId, persona, avoid, rnd) -> line | null
+     pickChatterLine(personaId, otherPersonaId, rnd) -> bot-to-bot line
+     relGet(rels, id) / relAdjust(rels, id, delta) / relTier(score)
+       -> 'cold' (<= -3) | 'neutral' | 'friendly' (>= +3)
+     respond(..., relTier) — 5th arg: 'friendly'|'cold'|null, changes the
+       no-trigger fallback (warm lines / cold lines).
    Matching is Vietnamese, case-insensitive, diacritics stripped. */
 (function (root, factory) {
   if (typeof module !== 'undefined' && module.exports) module.exports = factory();
@@ -52,6 +61,13 @@
       // Phase C: tiered talk lines (friend = 3-7 talks, close = 8+),
       // time-of-day greetings, and accident reactions. NO economy
       // effects — tiers only change what the NPC says.
+      // Bot 1+2 (2026-11-28): cold lines (rel <= -3) + keyword-library
+      // overrides (Task C) — persona-flavoured replies for a few groups.
+      coldLines: ['Tui không muốn nói chuyện với mày đâu', 'Đừng làm phiền tui nữa'],
+      keywordLines: {
+        shipper: ['Chạy ship thì gọi tui, giao nhanh, giá rẻ!', 'Đơn ship giờ thưởng cao, tui chạy suốt ngày'],
+        jobs: ['Muốn chạy ship thì nói tui, tui chỉ cho', 'Chạy ship kiếm tiền nhanh lắm, thử đi']
+      },
       friendLines: ['Dạo này thấy mày hay qua đây, quen mặt rồi đó', 'Có đơn nào gấp thì gọi tui, tui chạy nhanh cho'],
       closeLines: ['Mày là khách quen của tui rồi, có gì cứ nói', 'Tui chạy đơn ngang đây hoài, gặp mày là vui rồi'],
       timeLines: {
@@ -79,6 +95,13 @@
       // Phase C: tiered talk lines (friend = 3-7 talks, close = 8+),
       // time-of-day greetings, and accident reactions. NO economy
       // effects — tiers only change what the NPC says.
+      // Bot 1+2 (2026-11-28): cold lines (rel <= -3) + keyword-library
+      // overrides (Task C) — persona-flavoured replies for a few groups.
+      coldLines: ['Chị không bán cho người ăn nói kiểu đó đâu', 'Đi chỗ khác đi em'],
+      keywordLines: {
+        hungry: ['Đói thì ăn bánh mì chị đi, 15k thôi, nóng giòn nè', 'Bánh mì chị nóng hổi đây, mua đi em!'],
+        eat: ['Bánh mì chị nóng hổi đây, mua đi em!', 'Ăn bánh mì chị đi, no tới chiều luôn']
+      },
       friendLines: ['Em hay ghé quá, chị nhớ mặt rồi nè', 'Sáng nào cũng thấy em đi ngang, quen rồi đó'],
       closeLines: ['Em như người nhà của chị rồi đó', 'Có gì cần thì ghé chị, chị để dành ổ nóng cho'],
       timeLines: {
@@ -106,6 +129,12 @@
       // Phase C: tiered talk lines (friend = 3-7 talks, close = 8+),
       // time-of-day greetings, and accident reactions. NO economy
       // effects — tiers only change what the NPC says.
+      // Bot 1+2 (2026-11-28): cold lines (rel <= -3) + keyword-library
+      // overrides (Task C) — persona-flavoured replies for a few groups.
+      coldLines: ['Chú không thích nói chuyện với con nữa', 'Con đi chỗ khác chơi đi'],
+      keywordLines: {
+        taxi: ['Đi đâu chú chở cho, giá rẻ thôi con', 'Cần xe ôm thì lên xe, chú chở rẻ lắm']
+      },
       friendLines: ['Con hay đi ngang đây, chú nhớ rồi', 'Gặp con hoài, quen mặt rồi đó'],
       closeLines: ['Con như con cháu trong nhà rồi, đi đâu chú chở', 'Chú chạy xe ngang đây mấy chục năm, gặp con là vui'],
       timeLines: {
@@ -133,6 +162,13 @@
       // Phase C: tiered talk lines (friend = 3-7 talks, close = 8+),
       // time-of-day greetings, and accident reactions. NO economy
       // effects — tiers only change what the NPC says.
+      // Bot 1+2 (2026-11-28): cold lines (rel <= -3) + keyword-library
+      // overrides (Task C) — persona-flavoured replies for a few groups.
+      coldLines: ['Tui đang bận tuần tra, đừng làm phiền', 'Anh mà còn lảng vảng là tui hỏi thăm đó'],
+      keywordLines: {
+        police: ['Tui là công an khu này đây, có gì thì báo', 'Khu này có tui tuần tra, yên tâm đi'],
+        thief: ['Có trộm thì báo tui ngay, đừng tự xử lý', 'Thấy trộm thì gọi tui, đừng đuổi theo một mình']
+      },
       friendLines: ['Dạo này thấy anh hay qua khu này, quen mặt rồi', 'Anh là dân khu này rồi đó, có gì lạ thì báo tui'],
       closeLines: ['Anh em mình quen nhau rồi, khu này có tui lo', 'Cứ yên tâm, có chuyện gì cứ tìm tui'],
       timeLines: {
@@ -160,6 +196,13 @@
       // Phase C: tiered talk lines (friend = 3-7 talks, close = 8+),
       // time-of-day greetings, and accident reactions. NO economy
       // effects — tiers only change what the NPC says.
+      // Bot 1+2 (2026-11-28): cold lines (rel <= -3) + keyword-library
+      // overrides (Task C) — persona-flavoured replies for a few groups.
+      coldLines: ['Cút đi, tao không muốn thấy mặt mày', 'Mày còn đứng đây nữa là tao điên đó'],
+      keywordLines: {
+        sad: ['Buồn cái gì, ra đường chơi với tao', 'Buồn thì đi chơi đi, ngồi đó làm gì'],
+        love: ['Yêu đương vớ vẩn, lo kiếm tiền đi', 'Thích ai thì nói thẳng ra, đừng có ấp úng']
+      },
       friendLines: ['Mày hay lảng vảng đây, tao nhớ mặt mày rồi', 'Ê, dạo này mày quen mặt rồi đó'],
       closeLines: ['Mày là bạn tao rồi đó, ai bắt nạt mày thì nói tao', 'Khu này có tao, mày cứ đi thoải mái'],
       timeLines: {
@@ -187,6 +230,13 @@
       // Phase C: tiered talk lines (friend = 3-7 talks, close = 8+),
       // time-of-day greetings, and accident reactions. NO economy
       // effects — tiers only change what the NPC says.
+      // Bot 1+2 (2026-11-28): cold lines (rel <= -3) + keyword-library
+      // overrides (Task C) — persona-flavoured replies for a few groups.
+      coldLines: ['Mình không muốn nói chuyện với bạn nữa', 'Bạn đi chỗ khác đi...'],
+      keywordLines: {
+        eat: ['Em cũng đói nè, hay mình đi ăn chung?', 'Em thèm bánh mì quá, bạn mua cho em đi!'],
+        new: ['Em cũng mới tới đây nè, mình làm quen nha!', 'Bạn mới tới hả? Em cũng vậy nè, đi chơi chung không?']
+      },
       friendLines: ['Bạn hay đi ngang đây, mình nhớ bạn rồi nè!', 'Gặp bạn hoài, quen rồi đó!'],
       closeLines: ['Bạn là bạn thân của mình rồi đó!', 'Mình quý bạn lắm, có gì kể mình nghe nha!'],
       timeLines: {
@@ -252,6 +302,239 @@
     return pool[Math.floor(r() * pool.length)];
   }
 
+  // ---- Bot 1+2 (2026-11-28): RELATIONSHIPS ----
+  // Each bot keeps a score toward every other bot and every player who
+  // talked to it (server-side, room session only). Start 0 (neutral);
+  // clamped to [-5, +5]. >= +3 friendly, <= -3 cold.
+  var REL_MIN = -5, REL_MAX = 5, REL_FRIENDLY = 3, REL_COLD = -3;
+  function relClamp(v) { return Math.max(REL_MIN, Math.min(REL_MAX, v)); }
+  function relGet(rels, id) {
+    return (rels && typeof rels[id] === 'number') ? rels[id] : 0;
+  }
+  function relAdjust(rels, id, delta) {
+    var v = relClamp(relGet(rels, id) + delta);
+    rels[id] = v;
+    return v;
+  }
+  function relTier(score) {
+    if (score >= REL_FRIENDLY) return 'friendly';
+    if (score <= REL_COLD) return 'cold';
+    return 'neutral';
+  }
+
+  // ---- Task C (2026-11-28): KEYWORD CHAT LIBRARY ----
+  // If a chat message contains one of a group's keys, the bot answers
+  // with a line from that group (persona keywordLines override wins).
+  // Keys are diacritics-stripped, lowercase, matched as whole words /
+  // phrases against the padded normalized text (' ' + key + ' ') so
+  // "người" never matches "ngu" and "mua" (buy) never matches "mưa"
+  // (rain — rain keys are 'troi mua' / 'mua roi' only). Ambiguous bare
+  // words are avoided on purpose: 'an' (an toàn), 'cho' (cho/give),
+  // 'cuoi' (cưới/cười), 'met' (mệt/mét), 'doi' (đói/đòi), 'buon'
+  // (buồn/buôn), 'chan' (chán/chân) are never bare keys.
+  var KEYWORD_GROUPS = [
+    { id: 'accident', keys: ['tai nan', 'dam xe', 'xe dam', 'bi dam'], replies: [
+      'Tai nạn thì gọi xe cấp cứu ngay, đừng xúm lại coi',
+      'Chỗ này xe chạy ẩu lắm, qua đường nhớ nhìn trước nhìn sau',
+      'Thấy tai nạn thì tránh ra cho xe cứu thương vô'] },
+    { id: 'hospital', keys: ['benh vien'], replies: [
+      'Bệnh viện ở phía đông bắc, đi thẳng là tới',
+      'Vô bệnh viện thì nhớ mang theo tiền viện phí nha',
+      'Bệnh viện lúc nào cũng đông, đi sớm đi'] },
+    { id: 'doctor', keys: ['bac si', 'kham benh'], replies: [
+      'Bác sĩ thì tìm người có nghề bác sĩ ấy',
+      'Khám bệnh thì ra bệnh viện, đừng tự chữa ở nhà',
+      'Bác sĩ khu này nhiệt tình lắm, cứ gọi là tới'] },
+    { id: 'police', keys: ['canh sat', 'cong an', 'don cong an'], replies: [
+      'Đồn công an ở phía bắc, có gì lạ thì báo',
+      'Thấy công an thì đi đứng cho đàng hoàng vào',
+      'Công an khu này tuần tra suốt, yên tâm đi'] },
+    { id: 'thief', keys: ['trom', 'cuop', 'an trom', 'mat do'], replies: [
+      'Có trộm thì báo công an ngay, đừng đuổi theo một mình',
+      'Khu này dạo này có trộm, cẩn thận đồ đạc',
+      'Mất đồ thì ra đồn công an trình báo đi'] },
+    { id: 'shipper', keys: ['giao hang', 'chay ship', 'dat ship', 'ship hang'], replies: [
+      'Chạy ship thì nhắn anh Tùng, giao nhanh lắm',
+      'Đơn ship giờ thưởng cao, tranh thủ đi',
+      'Giao hàng thì lấy ở kho, giao tới địa chỉ khách'] },
+    { id: 'taxi', keys: ['taxi', 'xe om', 'cho khach', 'di xe'], replies: [
+      'Chú Ba chạy taxi rẻ lắm, gọi chú chở cho',
+      'Đi taxi thì ra ngã tư đứng chờ là có xe',
+      'Xe ôm khu này chạy suốt, vẫy là dừng'] },
+    { id: 'vehicle', keys: ['xe dap', 'xe may', 'mua xe'], replies: [
+      'Muốn mua xe thì qua Showroom ở phía tây nam',
+      'Xe đạp 250k, xe máy 1tr, để dành mà mua',
+      'Có xe rồi chạy ship mới nhanh, tiền mới nhiều'] },
+    { id: 'bargain', keys: ['mac ca', 'bot di', 're hon', 'giam gia', 're'], replies: [
+      'Mặc cả thì ra chợ, ở đây giá niêm yết rồi',
+      'Bớt thì bớt chút thôi, bán lời có bao nhiêu đâu',
+      'Muốn rẻ thì mua buổi sáng, chợ hay giảm giá'] },
+    { id: 'expensive', keys: ['dat qua', 'mac qua', 'dat the'], replies: [
+      'Đắt thì đắt nhưng đáng tiền mà',
+      'So với chỗ khác thì ở đây rẻ rồi đó',
+      'Đắt quá thì để dành tiền rồi mua sau'] },
+    { id: 'rain', keys: ['troi mua', 'mua roi'], replies: [
+      'Trời mưa rồi, kiếm chỗ trú đi',
+      'Mưa thì đường trơn, đi chậm thôi',
+      'Mưa to quá, vô quán cà phê ngồi đợi đi'] },
+    { id: 'hot', keys: ['nong qua', 'troi nong', 'nang qua', 'troi nang'], replies: [
+      'Nắng quá, kiếm chỗ mát ngồi đi',
+      'Trời nóng thế này chỉ muốn ngồi cà phê thôi',
+      'Nóng thì mua nước tăng lực uống cho tỉnh'] },
+    { id: 'cold', keys: ['lanh qua', 'troi lanh', 'ret qua'], replies: [
+      'Trời lạnh rồi, mặc ấm vào',
+      'Lạnh thế này mà còn ra đường à? Về nhà đi'] },
+    { id: 'health', keys: ['bi benh', 'bi om', 'dau bung', 'dau dau', 'dau qua', 'bi dau'], replies: [
+      'Bệnh thì ra bệnh viện khám đi, đừng chịu đựng',
+      'Ốm thì về nhà nghỉ đi, mai làm tiếp',
+      'Đau thì uống thuốc rồi nằm nghỉ, đừng cố'] },
+    { id: 'tired', keys: ['met qua', 'met moi', 'met roi'], replies: [
+      'Mệt thì về nhà nghỉ đi, mai làm tiếp',
+      'Mệt quá thì ngồi nghỉ chút rồi đi tiếp',
+      'Làm cả ngày mệt là phải, tối ngủ sớm đi'] },
+    { id: 'sad', keys: ['buon qua', 'dang buon', 'buon chan', 'chan qua'], replies: [
+      'Buồn thì ra cà phê ngồi chơi với tui đi',
+      'Đừng buồn nữa, mai trời lại sáng mà',
+      'Buồn thì kể tui nghe, đừng giữ trong lòng'] },
+    { id: 'happy', keys: ['vui qua', 'vui the', 'thay vui', 'vui'], replies: [
+      'Vui thì vui, đừng quên làm việc nha',
+      'Thấy mày vui là tui cũng vui rồi',
+      'Vui quá thì khao đi chứ!'] },
+    { id: 'love', keys: ['thich ai', 'yeu ai', 'co nguoi yeu'], replies: [
+      'Thích thì cứ nói ra, đừng giấu trong lòng',
+      'Yêu đương gì tầm này, lo làm ăn đi',
+      'Có người yêu rồi thì giữ cho chặt nha'] },
+    { id: 'marry', keys: ['lay vo', 'lay chong', 'dam cuoi', 'cuoi vo'], replies: [
+      'Cưới thì cưới, tui đi ăn cỗ',
+      'Lấy vợ thì phải có nhà có xe đã',
+      'Đám cưới khu này làm to lắm, vui phải biết'] },
+    { id: 'new', keys: ['moi toi', 'moi den', 'nguoi moi'], replies: [
+      'Mới tới hả? Khu này sống dễ lắm',
+      'Mới tới thì đi dạo một vòng cho quen đường',
+      'Mới tới thì ghé chợ với quảng trường trước đi'] },
+    { id: 'friend', keys: ['ket ban', 'lam quen', 'ban be'], replies: [
+      'Kết bạn thì dễ, giữ bạn mới khó',
+      'Ừ, làm quen đi, tui tên... à mà mày biết rồi',
+      'Bạn bè thì giúp nhau lúc khó khăn nha'] },
+    { id: 'jobs', keys: ['tim viec', 'viec lam', 'kiem viec', 'viec'], replies: [
+      'Muốn kiếm tiền thì chạy ship hoặc lái taxi đi',
+      'Chợ với kho hàng lúc nào cũng cần người',
+      'Kiếm việc thì ra quảng trường hỏi thăm người ta'] },
+    // 'giup toi' / 'cuu toi' (not 'giup to' / 'cuu to' — 'tôi' is 'toi',
+    // so the short form could never match 'giúp tôi' / 'cứu tôi').
+    { id: 'help', keys: ['giup voi', 'giup toi', 'cuu voi', 'cuu toi'], replies: [
+      'Có gì thì nói, giúp được tui giúp',
+      'Cứ bình tĩnh, nói rõ ra coi',
+      'Giúp nhau là chuyện thường, nói đi'] },
+    { id: 'home', keys: ['ve nha', 'nha o dau'], replies: [
+      'Về nhà sớm đi, tối rồi',
+      'Nhà tui ở khu này nè',
+      'Về nhà nghỉ ngơi đi, mai còn đi làm'] },
+    { id: 'directions', keys: ['di dau', 'o dau', 'duong nao', 'cho nao'], replies: [
+      'Đi thẳng rồi rẽ trái ở ngã tư là tới',
+      'Chỗ đó ở phía đông thành phố, đi xe thì nhanh',
+      'Hỏi đường thì hỏi anh Tùng, anh ấy chạy khắp thành phố'] },
+    { id: 'market', keys: ['di cho', 'cho bua', 'o cho'], replies: [
+      'Chợ ở phía đông nam, đồ tươi lắm',
+      'Đi chợ sớm thì mua được đồ ngon',
+      'Chợ chiều đông vui, ra đó dạo đi'] },
+    { id: 'shop', keys: ['cua hang', 'tap hoa', 'sieu thi'], replies: [
+      'Cửa hàng tiện lợi ở phía bắc quảng trường',
+      'Vô cửa hàng mua bánh mì với nước tăng lực đi',
+      'Cửa hàng mở 24/7, lúc nào cũng có đồ'] },
+    { id: 'bank', keys: ['ngan hang', 'rut tien', 'gui tien', 'atm'], replies: [
+      'Ngân hàng ở phía tây bắc, gửi tiền cho an toàn',
+      'Rút tiền ở ATM thì nhớ che mã PIN',
+      'Có tiền thì gửi ngân hàng đi, cầm nhiều nguy hiểm'] },
+    { id: 'school', keys: ['truong hoc', 'di hoc'], replies: [
+      'Trường học ở phía tây nam',
+      'Đi học sớm đi, kẻo trễ',
+      'Học trò khu này ngoan lắm'] },
+    { id: 'hungry', keys: ['doi bung', 'doi qua', 'dang doi', 'chet doi'], replies: [
+      'Đói thì ghé chị Lan mua bánh mì đi, 15k thôi',
+      'Tui cũng đói đây, hay đi ăn chung không?',
+      'Chợ có nhiều đồ ăn lắm, qua đó coi đi'] },
+    { id: 'eat', keys: ['an gi', 'an com', 'an sang', 'an trua', 'an toi', 'di an'], replies: [
+      'Ăn thì ra chợ, đồ ăn nhiều mà rẻ',
+      'Chị Lan bán bánh mì ngon lắm, ăn thử đi',
+      'Ăn cơm thì về nhà ăn, ngoài này toàn đồ ăn vặt'] },
+    { id: 'pho', keys: ['pho bo', 'pho ga', 'an pho'], replies: [
+      'Phở khu này ngon lắm, quán ở gần chợ',
+      'Ăn phở buổi sáng là nhất, nóng hổi'] },
+    { id: 'coffee', keys: ['ca phe', 'uong cafe', 'di cafe'], replies: [
+      'Quán cà phê ở phía đông nam, ngồi mát lắm',
+      'Tui thèm ly cà phê sữa đá quá',
+      'Đi cà phê không, tui mời'] },
+    { id: 'foodgood', keys: ['ngon qua', 'ngon the'], replies: [
+      'Ngon thì ăn thêm đi',
+      'Đồ ăn khu này ngon có tiếng đó',
+      'Ngon quá thì mai lại ghé'] },
+    { id: 'drink', keys: ['khat qua', 'khat nuoc', 'muon uong'], replies: [
+      'Khát thì mua nước tăng lực ở cửa hàng',
+      'Uống cà phê không, tui mời',
+      'Khát nước thì vô cửa hàng mua nước đi'] },
+    { id: 'money', keys: ['het tien', 'ngheo qua', 'khong co tien', 'tien', 'gia'], replies: [
+      'Hết tiền thì đi chạy ship đi, kiếm nhanh lắm',
+      'Tiền thì ai cũng thiếu, làm việc là có thôi',
+      'Nghèo thì nghèo nhưng đừng có trộm cắp nha'] },
+    { id: 'rich', keys: ['nhieu tien', 'giau qua', 'co tien'], replies: [
+      'Giàu thì mua nhà mua xe đi',
+      'Có tiền thì gửi ngân hàng cho chắc',
+      'Nhiều tiền thì khao bạn bè đi chứ!'] },
+    { id: 'smalltalk', keys: ['the nao', 'sao roi', 'dang the nao'], replies: [
+      'Cũng bình thường, còn mày?',
+      'Vẫn vậy thôi, ngày nào cũng như ngày nào',
+      'Cũng tạm, sống qua ngày thôi'] },
+    { id: 'play', keys: ['choi gi', 'di choi', 'choi khong'], replies: [
+      'Chơi thì ra quảng trường, đông vui lắm',
+      'Chơi ít thôi, còn làm việc nữa',
+      'Đi chơi không, tui rảnh nè'] },
+    { id: 'sleep', keys: ['buon ngu', 'muon ngu', 'di ngu som'], replies: [
+      'Buồn ngủ thì về ngủ sớm đi',
+      'Ngủ sớm mai còn dậy đi làm',
+      'Mệt thì ngủ một giấc là khỏe lại'] },
+    { id: 'thanks', keys: ['cam on', 'cam on nhieu', 'thanks'], replies: [
+      'Không có gì đâu!',
+      'Khách sáo quá, giúp nhau là chuyện thường mà',
+      'Ừ, lần sau cần gì cứ gọi nha'] },
+    { id: 'goodbye', keys: ['tam biet', 'bye bye', 'bye nhe'], replies: [
+      'Tạm biệt nha, đi cẩn thận!',
+      'Ừ, về sớm đi, tối đường vắng lắm',
+      'Bye bye, mai gặp lại nha!'] }
+  ];
+
+  // First matching group wins (groups are ordered specific -> generic).
+  // `norm` is the padded normalized text (' ... ') from respond().
+  function findKeywordReply(norm, persona, avoid, rnd) {
+    for (var i = 0; i < KEYWORD_GROUPS.length; i++) {
+      var g = KEYWORD_GROUPS[i];
+      for (var j = 0; j < g.keys.length; j++) {
+        if (norm.indexOf(' ' + g.keys[j] + ' ') !== -1) {
+          var pool = (persona.keywordLines && persona.keywordLines[g.id]) || g.replies;
+          return pickR(pool, avoid, rnd);
+        }
+      }
+    }
+    return null;
+  }
+  function replyFromGroup(groupId, persona, avoid, rnd) {
+    for (var i = 0; i < KEYWORD_GROUPS.length; i++) {
+      var g = KEYWORD_GROUPS[i];
+      if (g.id !== groupId) continue;
+      var pool = (persona.keywordLines && persona.keywordLines[g.id]) || g.replies;
+      return pickR(pool, avoid, rnd);
+    }
+    return null;
+  }
+  // Bot-to-bot chatter line: smalltalk / food / jobs / weather / mood.
+  var CHATTER_GROUPS = ['smalltalk', 'eat', 'jobs', 'hot', 'happy', 'coffee'];
+  function pickChatterLine(personaId, otherPersonaId, rnd) {
+    var persona = findPersona(personaId);
+    var r = rnd || Math.random;
+    var gid = CHATTER_GROUPS[Math.floor(r() * CHATTER_GROUPS.length)];
+    return replyFromGroup(gid, persona, null, r) || pick(persona.lines, null);
+  }
+
   // Tiered + time-of-day talk line for an NPC talk (Phase C). ~30% of the
   // time the NPC greets for the time of day; otherwise the tier pool:
   // tier 2 -> closeLines, tier 1 -> friendLines, tier 0 -> lines.
@@ -282,6 +565,9 @@
     return norm.trim().split(/\s+/).filter(function (w) { return w; });
   }
   function isInsult(norm) {
+    // 'buồn ngủ' contains the word 'ngu' but is not an insult — never
+    // flag it, so the sleep keyword group can answer it instead.
+    if (norm.indexOf(' buon ngu ') !== -1) return false;
     var words = wordsOf(norm);
     var padded = ' ' + words.join(' ') + ' ';
     for (var i = 0; i < INSULT_WORDS.length; i++) {
@@ -302,7 +588,10 @@
     return false;
   }
 
-  function respond(personaId, text, playerName, state) {
+  // relTier (Bot 1+2): 'friendly' | 'cold' | null — changes the
+  // no-trigger fallback: a friendly bot answers warmly, a cold bot
+  // answers curtly. Keyword matches always answer (never silent).
+  function respond(personaId, text, playerName, state, relTier) {
     var persona = findPersona(personaId);
     state = state || createBotState(personaId);
     var norm = ' ' + stripDiacritics(text).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
@@ -328,12 +617,28 @@
       }
     } else if (containsAny(norm, ['khoe khong', 'khoe ko', 'dang lam gi', 'an chua', 'lam gi do', 'co khoe khong'])) {
       line = pick(persona.howAreYou, state.lastLine);
-    } else if (containsAny(norm, ['bao nhieu', 'gia bao nhieu', ' mua ', 'banh mi', 'dat ship', 'gia ca'])) {
+    } else if (norm.indexOf(' troi mua ') === -1 && norm.indexOf(' mua roi ') === -1 &&
+               containsAny(norm, ['bao nhieu', 'gia bao nhieu', ' mua ', 'banh mi', 'dat ship', 'gia ca'])) {
+      // Price branch — but NOT for rain: 'trời mưa' normalizes to 'troi
+      // mua', which contains ' mua ' (buy); without this guard a rain
+      // message got a ship-price reply instead of the rain group.
       line = pick(persona.price, state.lastLine);
+    } else if ((line = findKeywordReply(norm, persona, state.lastLine)) !== null) {
+      // Task C keyword library — always answers, never silent.
     } else {
-      // No trigger: stay silent ~25% of the time, else a generic persona line.
-      if (Math.random() < 0.25) return null;
-      line = pick(persona.fallback, state.lastLine);
+      // No trigger: a cold bot answers curtly, a friendly bot warmly,
+      // a neutral bot stays silent ~25% of the time, else a generic line.
+      if (relTier === 'cold' && persona.coldLines && persona.coldLines.length) {
+        line = pick(persona.coldLines, state.lastLine);
+      } else if (relTier === 'friendly' && Math.random() < 0.5) {
+        var warmPool = (persona.closeLines && persona.closeLines.length) ? persona.closeLines
+          : (persona.friendLines && persona.friendLines.length) ? persona.friendLines : null;
+        if (warmPool) line = pick(warmPool, state.lastLine);
+        else { if (Math.random() < 0.25) return null; line = pick(persona.fallback, state.lastLine); }
+      } else {
+        if (Math.random() < 0.25) return null;
+        line = pick(persona.fallback, state.lastLine);
+      }
     }
 
     state.lastLine = line;
@@ -352,6 +657,16 @@
     talkTierName: talkTierName,
     timePeriod: timePeriod,
     pickTalkLine: pickTalkLine,
-    pickReactLine: pickReactLine
+    pickReactLine: pickReactLine,
+    // Bot 1+2: keyword chat library + relationships + bot chatter.
+    KEYWORD_GROUPS: KEYWORD_GROUPS,
+    findKeywordReply: findKeywordReply,
+    replyFromGroup: replyFromGroup,
+    pickChatterLine: pickChatterLine,
+    REL_MIN: REL_MIN, REL_MAX: REL_MAX,
+    REL_FRIENDLY: REL_FRIENDLY, REL_COLD: REL_COLD,
+    relGet: relGet,
+    relAdjust: relAdjust,
+    relTier: relTier
   };
 });
