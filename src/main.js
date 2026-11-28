@@ -290,6 +290,12 @@
     ambBack: 'assets/urban/vehicles/amb_back.png',
     ambLeft: 'assets/urban/vehicles/amb_left.png',
     ambRight: 'assets/urban/vehicles/amb_right.png',
+    // New 3-view bicycle (2026-11-28): user-supplied teal pixel-art bike
+    // (wicker basket, brown saddle, rear rack), sliced to 3 clean PNGs.
+    // Side faces LEFT as drawn (same as the rider); front/back are narrow.
+    bikeSide: 'assets/urban/vehicles/bike_side.png',
+    bikeFront: 'assets/urban/vehicles/bike_front.png',
+    bikeBack: 'assets/urban/vehicles/bike_back.png',
     carBus: 'assets/urban/vehicles/car_bus.png',
     carTruck: 'assets/urban/vehicles/car_truck.png',
     carVendor: 'assets/urban/vehicles/car_vendor.png',
@@ -761,6 +767,12 @@
   }
   function playerApplyFrame(t) {
     var key = playerFrameKey(t.animState, t.animFrame);
+    // Ride fit (2026-11-29, user decision — bike 40px): while riding the
+    // rider sits 2px lower (sprite y -1 instead of the makeFullBody -3)
+    // so the seat sits deeper on the saddle and the hands sit closer to
+    // the grips. Restored on foot. The guard keeps the headless test
+    // stub (spr without position) working; the real sprite always has it.
+    if (t.spr.position) t.spr.position.y = t.animState === 'ride' ? -1 : -3;
     var tex = TEX[key];
     if (!tex) return;
     if (t.spr.texture !== tex) t.spr.texture = tex;
@@ -1641,12 +1653,15 @@
     ['bicycle', 'motorbike'].forEach(function (id) {
       var c = new PIXI.Container();
       var bikeType = playerState.bikeType || 'scooter_red';
-      var tex = id === 'motorbike' ? (TEX[bikeType + '_side'] || TEX.motorbike) : (TEX[id] || null);
+      // Parked bicycle shows the new 3-view side frame (same 40px
+      // sizing below, aspect from the texture); falls back to the old
+      // texture when the new PNG has not loaded.
+      var tex = id === 'motorbike' ? (TEX[bikeType + '_side'] || TEX.motorbike) : (TEX.bikeSide || TEX.bicycle || null);
       var spr = null;
       if (tex) {
         spr = new PIXI.Sprite(tex);
         spr.anchor.set(0.5, 0.5);
-        if (id === 'bicycle') { spr.width = 56; spr.height = 56 * tex.height / tex.width; }
+        if (id === 'bicycle') { spr.width = 40; spr.height = 40 * tex.height / tex.width; }
         else { spr.width = 44; spr.height = 44 * tex.height / tex.width; }
         c.addChild(spr);
       }
@@ -1995,20 +2010,55 @@
     var ridingId = currentRidingId();
     if (!ridingId) { rideSpr.visible = false; return; }
     if (ridingId === 'bicycle') {
-      var tex = TEX.bicycle;
+      // New 3-view bicycle (2026-11-28): user-supplied teal pixel-art
+      // bike (wicker basket, brown saddle, rear rack) in
+      // assets/urban/vehicles/. View follows the ride direction — same
+      // dominant-axis rule as the motorbike branch below (and the
+      // ambulance 4-view code): horizontal -> side, down -> front,
+      // up -> back. The direction persists in playerState.rideDir, so
+      // the view + flip hold while standing still. Side faces LEFT as
+      // drawn (same as the rider's side view: +1 moving left, -1 moving
+      // right); front/back are symmetric (+1). One shared display scale
+      // (side 352px -> 40px, the user fit decision 2026-11-29 — it
+      // supersedes the 56px from fix 5e5a2bc and the 44px proposal) sizes
+      // all three views from their frame specs, so a fallback texture
+      // still renders at the right size. Anchor y is the ground line
+      // (ground/height per frame), so the wheels sit on the player's
+      // feet line (shadow at +18) in every view; at that anchor, with
+      // the rider 2px lower while riding (playerApplyFrame), the rider's
+      // hands land on the handlebars and feet on the pedals.
+      // Missing view PNGs fall back to the old TEX.bicycle texture —
+      // the game never breaks before the PNGs land.
+      var inp = lastInput;
+      var dir = playerState.rideDir || 'down';
+      if (Math.abs(inp.dx) > 0.1 && Math.abs(inp.dx) >= Math.abs(inp.dy)) {
+        dir = inp.dx > 0 ? 'right' : 'left';
+      } else if (inp.dy > 0.1) {
+        dir = 'down';
+      } else if (inp.dy < -0.1) {
+        dir = 'up';
+      }
+      playerState.rideDir = dir;
+      var view = dir === 'up' ? 'back' : (dir === 'down' ? 'front' : 'side');
+      var spec = {
+        side:  { key: 'bikeSide',  w: 352, h: 231, ground: 228 },
+        front: { key: 'bikeFront', w: 157, h: 232, ground: 229 },
+        back:  { key: 'bikeBack',  w: 157, h: 237, ground: 234 }
+      }[view];
+      var tex = TEX[spec.key] || TEX.bicycle;
       if (!tex) { rideSpr.visible = false; return; }
       if (rideSpr.texture !== tex) rideSpr.texture = tex;
-      rideSpr.width = 56; rideSpr.height = 56 * tex.height / tex.width;
-      // Flip: the texture faces RIGHT as drawn, while the rider's side
-      // view faces LEFT as drawn (face.scale.x +1 moving left, -1 moving
-      // right) — so the bike mirrors the rider. Keep the last flip while
-      // moving vertically. (Bug 2026-11-28: the old code reset scale.x to
-      // a bare 1 here after setting width — in PixiJS, sprite.width IS
-      // scale.x, so the bike rendered at its full 472px texture width as
-      // a ~500px streak instead of 56px. Same rule as the motorbike branch
-      // below: scale via Math.abs, never assign a bare 1.)
-      if (lastInput.dx < -0.1) rideSpr.scale.x = -Math.abs(rideSpr.scale.x);
-      else if (lastInput.dx > 0.1) rideSpr.scale.x = Math.abs(rideSpr.scale.x);
+      var bikeScale = 40 / 352;
+      rideSpr.width = spec.w * bikeScale;
+      rideSpr.height = spec.h * bikeScale;
+      rideSpr.anchor.set(0.5, spec.ground / spec.h);
+      rideSpr.position.set(0, 17);
+      // Flip via Math.abs, never a bare 1 (bug 2026-11-28: sprite.width
+      // IS scale.x, so a bare scale.x = 1 reset the width to the full
+      // texture width and rendered the bike as a ~500px streak).
+      var scaleX = 1;
+      if (view === 'side') scaleX = (dir === 'right') ? -1 : 1;
+      rideSpr.scale.x = scaleX * Math.abs(rideSpr.scale.x);
       rideSpr.visible = true;
       return;
     }

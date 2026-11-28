@@ -52,6 +52,27 @@ check('motorbike aspect sane (tall, top-down)', !!motoDims && motoDims.w / motoD
 check('bicycle raw FLUX image kept', fs.existsSync(path.join(ROOT, 'assets/v3/raw/prop-bicycle.png')));
 check('bicycle in the sprite pipeline (make_v3_sprites.py)',
   read('assets/v3/make_v3_sprites.py').indexOf('"prop-bicycle": (180, 220, 850, 740)') >= 0);
+// New 3-view bicycle (2026-11-28): user-supplied teal bike, sliced to
+// clean transparent PNGs in assets/urban/vehicles/. Side faces LEFT;
+// front/back are narrow. Dims are locked — the ride code sizes from
+// these frame specs (side 352px -> 40px display, user fit 2026-11-29).
+var bikeSideDims = pngDims('assets/urban/vehicles/bike_side.png');
+var bikeFrontDims = pngDims('assets/urban/vehicles/bike_front.png');
+var bikeBackDims = pngDims('assets/urban/vehicles/bike_back.png');
+check('new bicycle side view exists, 352x231', !!bikeSideDims && bikeSideDims.w === 352 && bikeSideDims.h === 231,
+  bikeSideDims && bikeSideDims.w + 'x' + bikeSideDims.h);
+check('new bicycle front view exists, 157x232', !!bikeFrontDims && bikeFrontDims.w === 157 && bikeFrontDims.h === 232,
+  bikeFrontDims && bikeFrontDims.w + 'x' + bikeFrontDims.h);
+check('new bicycle back view exists, 157x237', !!bikeBackDims && bikeBackDims.w === 157 && bikeBackDims.h === 237,
+  bikeBackDims && bikeBackDims.w + 'x' + bikeBackDims.h);
+check('new bicycle side view is wide (faces left)', !!bikeSideDims && bikeSideDims.w > bikeSideDims.h,
+  bikeSideDims && (bikeSideDims.w / bikeSideDims.h).toFixed(2));
+check('new bicycle front/back views are narrow (tall)',
+  !!bikeFrontDims && bikeFrontDims.h > bikeFrontDims.w && !!bikeBackDims && bikeBackDims.h > bikeBackDims.w);
+check('new bicycle views in ASSET_FILES',
+  /bikeSide: 'assets\/urban\/vehicles\/bike_side\.png'/.test(mainSrc) &&
+  /bikeFront: 'assets\/urban\/vehicles\/bike_front\.png'/.test(mainSrc) &&
+  /bikeBack: 'assets\/urban\/vehicles\/bike_back\.png'/.test(mainSrc));
 
 // ---- 2. shared rules ----------------------------------------------------------
 check('M3.vehicleSpeed bicycle = 234', M3.vehicleSpeed('bicycle', 100, 100) === 234);
@@ -238,17 +259,29 @@ R.CAR_COLORS.forEach(function (c) {
 check('fallback TEX.motorbike is a vertical bike image (tall, not wide)',
   !!motoDims && motoDims.h > motoDims.w, motoDims && motoDims.w + 'x' + motoDims.h);
 
-// ---- 6. ride sprite stays at its intended size (bug 2026-11-28) --------
+// ---- 6. ride sprite: 3-view bicycle (2026-11-28) + size guard --------
 // The user reported the bicycle rendering as a giant ~500px streak while
-// riding. Root cause: syncRideSprite set rideSpr.width = 56 (in PixiJS
-// that sets scale.x = 56/tex.width) and then reset scale.x to a bare 1,
-// restoring the full 472px texture width while the height stayed at
-// 56*aspect (~43px). The motorbike branch never had this bug — it scales
-// via Math.abs. This section runs the REAL syncRideSprite code against a
-// PixiJS-faithful sprite stub and the real texture dimensions, and locks
-// the displayed size + flip for both vehicles.
+// riding (bug 2026-11-28, fix 5e5a2bc). Root cause: syncRideSprite set
+// rideSpr.width = 56 (in PixiJS that sets scale.x = 56/tex.width) and
+// then reset scale.x to a bare 1, restoring the full 472px texture
+// width while the height stayed at 56*aspect (~43px). The motorbike
+// branch never had this bug — it scales via Math.abs. The bicycle now
+// uses the user's new 3-view asset (side 352x231 faces LEFT, front
+// 157x232, back 157x237): view follows the ride direction (same
+// dominant-axis rule as the motorbike), one shared scale (side 352px
+// -> 40px, user fit decision 2026-11-29 — supersedes the 56px from fix
+// 5e5a2bc and the 44px proposal) sizes all views from their frame
+// specs, anchor y is the ground line so the wheels sit on the feet
+// line in every view, and the rider sits 2px lower while riding
+// (playerApplyFrame: sprite y -1 instead of -3) so the seat sits
+// deeper on the saddle and the hands closer to the grips.
+// This section runs the REAL syncRideSprite code against a
+// PixiJS-faithful sprite stub and the real frame dimensions, and locks
+// the displayed size + view + flip + ground anchor for both vehicles.
 function fakeRideSprite(tex) {
-  var spr = { texture: tex, scale: { x: 1, y: 1 }, visible: false, position: { set: function () {} } };
+  var spr = { texture: tex, scale: { x: 1, y: 1 }, visible: false,
+    anchor: { x: 0.5, y: 0.5, set: function (x, y) { this.x = x; this.y = y; } },
+    position: { x: 0, y: 0, set: function (x, y) { this.x = x; this.y = y; } } };
   Object.defineProperty(spr, 'width', {
     get: function () { return this.texture.width * this.scale.x; },
     set: function (v) { this.scale.x = v / this.texture.width; },
@@ -273,48 +306,142 @@ function extractFnBody(src, decl) {
 var rideFnBody = extractFnBody(mainSrc, 'function syncRideSprite() {');
 check('syncRideSprite body extracts for simulation', !!rideFnBody);
 var rideFn = rideFnBody ? new Function('currentRidingId', 'TEX', 'rideSpr', 'playerState', 'lastInput', rideFnBody) : null;
-function runRide(ridingId, texMap, dx, bikeType) {
+var bikeTexMap = {
+  bikeSide: { width: 352, height: 231 },
+  bikeFront: { width: 157, height: 232 },
+  bikeBack: { width: 157, height: 237 },
+  bicycle: { width: 472, height: 360 },
+};
+function runRide(ridingId, texMap, dx, dy, bikeType, rideDir) {
   var spr = fakeRideSprite({ width: 1, height: 1 });
   if (!rideFn) return spr;
-  var ps = { bikeType: bikeType || 'scooter_red', rideDir: 'down' };
-  rideFn(function () { return ridingId; }, texMap, spr, ps, { dx: dx, dy: 0 });
+  var ps = { bikeType: bikeType || 'scooter_red', rideDir: rideDir || 'down' };
+  rideFn(function () { return ridingId; }, texMap, spr, ps, { dx: dx, dy: dy });
   return spr;
 }
-var realBikeTex = { width: bikeDims.w, height: bikeDims.h };
-var r0 = runRide('bicycle', { bicycle: realBikeTex }, 0);
-check('bicycle ride sprite displays 56px wide (not the 472px texture)',
-  Math.abs(Math.abs(r0.width) - 56) < 0.01, 'width=' + r0.width.toFixed(1));
-check('bicycle ride sprite height follows the texture aspect (~43px)',
-  Math.abs(r0.height - 56 * realBikeTex.height / realBikeTex.width) < 0.01, 'height=' + r0.height.toFixed(1));
-check('bicycle ride sprite scale.x is ~0.12, not reset to 1',
-  Math.abs(Math.abs(r0.scale.x) - 56 / realBikeTex.width) < 0.001, 'scale.x=' + r0.scale.x.toFixed(3));
-check('bicycle ride sprite is visible', r0.visible === true);
-var rL = runRide('bicycle', { bicycle: realBikeTex }, -1);
-check('bicycle flips when moving left (scale.x < 0, rider faces left)',
-  rL.scale.x < 0 && Math.abs(Math.abs(rL.width) - 56) < 0.01, 'scale.x=' + rL.scale.x.toFixed(3));
-var rR = runRide('bicycle', { bicycle: realBikeTex }, 1);
-check('bicycle unflipped when moving right (scale.x > 0, texture faces right)',
-  rR.scale.x > 0 && Math.abs(rR.width - 56) < 0.01, 'scale.x=' + rR.scale.x.toFixed(3));
+// Bicycle, moving left: side view (faces LEFT as drawn), 40px wide.
+var bL = runRide('bicycle', bikeTexMap, -1, 0);
+check('bicycle moving left: side view, 40px wide, unflipped (faces left as drawn)',
+  bL.texture === bikeTexMap.bikeSide && Math.abs(bL.width - 40) < 0.01 && bL.scale.x > 0,
+  'width=' + bL.width.toFixed(1) + ' scale.x=' + bL.scale.x.toFixed(3));
+check('bicycle side view height 26.25px (231 * 40/352)',
+  Math.abs(bL.height - 231 * 40 / 352) < 0.01, 'height=' + bL.height.toFixed(2));
+check('bicycle side view scale.x is ~0.114, not reset to 1',
+  Math.abs(Math.abs(bL.scale.x) - 40 / 352) < 0.001, 'scale.x=' + bL.scale.x.toFixed(3));
+check('bicycle side view anchored on the ground line (anchor.y 228/231)',
+  Math.abs(bL.anchor.y - 228 / 231) < 0.001 && Math.abs(bL.anchor.x - 0.5) < 0.001,
+  'anchor=(' + bL.anchor.x + ',' + bL.anchor.y.toFixed(3) + ')');
+check('bicycle ride sprite sits at y=17 (ground line on the feet line)',
+  bL.position.y === 17, 'y=' + bL.position.y);
+check('bicycle ride sprite is visible', bL.visible === true);
+// Bicycle, moving right: same side view, mirrored.
+var bR = runRide('bicycle', bikeTexMap, 1, 0);
+check('bicycle moving right: side view, 40px wide, mirrored (faces right)',
+  bR.texture === bikeTexMap.bikeSide && Math.abs(Math.abs(bR.width) - 40) < 0.01 && bR.scale.x < 0,
+  'width=' + bR.width.toFixed(1) + ' scale.x=' + bR.scale.x.toFixed(3));
+// Bicycle, moving down/up: narrow front/back views, unflipped.
+var bD = runRide('bicycle', bikeTexMap, 0, 1);
+check('bicycle moving down: front view, ~17.8px wide, unflipped',
+  bD.texture === bikeTexMap.bikeFront && Math.abs(bD.width - 157 * 40 / 352) < 0.01 && bD.scale.x > 0,
+  'width=' + bD.width.toFixed(1));
+check('bicycle front view height ~26.4px, anchored on its ground line',
+  Math.abs(bD.height - 232 * 40 / 352) < 0.01 && Math.abs(bD.anchor.y - 229 / 232) < 0.001,
+  'height=' + bD.height.toFixed(2) + ' anchor.y=' + bD.anchor.y.toFixed(3));
+var bU = runRide('bicycle', bikeTexMap, 0, -1);
+check('bicycle moving up: back view, ~17.8px wide, unflipped',
+  bU.texture === bikeTexMap.bikeBack && Math.abs(bU.width - 157 * 40 / 352) < 0.01 && bU.scale.x > 0,
+  'width=' + bU.width.toFixed(1));
+check('bicycle back view height ~26.9px, anchored on its ground line',
+  Math.abs(bU.height - 237 * 40 / 352) < 0.01 && Math.abs(bU.anchor.y - 234 / 237) < 0.001,
+  'height=' + bU.height.toFixed(2) + ' anchor.y=' + bU.anchor.y.toFixed(3));
+// Standing still keeps the last direction's view + flip (rideDir persists).
+(function () {
+  var spr = fakeRideSprite({ width: 1, height: 1 });
+  var ps = { bikeType: 'scooter_red', rideDir: 'down' };
+  rideFn(function () { return 'bicycle'; }, bikeTexMap, spr, ps, { dx: -1, dy: 0 });
+  rideFn(function () { return 'bicycle'; }, bikeTexMap, spr, ps, { dx: 0, dy: 0 });
+  check('bicycle standing still keeps the side view + left flip',
+    spr.texture === bikeTexMap.bikeSide && Math.abs(spr.width - 40) < 0.01 && spr.scale.x > 0 && ps.rideDir === 'left',
+    'width=' + spr.width.toFixed(1) + ' scale.x=' + spr.scale.x.toFixed(3) + ' rideDir=' + ps.rideDir);
+})();
+// Fallback: before the new PNGs land, the old texture still renders
+// at the right size (spec-sized, not the 472px texture width).
+var bF = runRide('bicycle', { bicycle: { width: 472, height: 360 } }, -1, 0);
+check('bicycle fallback (no new PNGs): old texture, still 40px wide, visible',
+  bF.texture.width === 472 && Math.abs(bF.width - 40) < 0.01 && bF.visible === true,
+  'width=' + bF.width.toFixed(1));
 var motoTex = {
   scooter_red_side: { width: 100, height: 50 },
   scooter_red_up: { width: 60, height: 90 },
   scooter_red_down: { width: 60, height: 90 },
   motorbike: { width: 80, height: 120 },
 };
-var mR = runRide('motorbike', motoTex, 1);
+var mR = runRide('motorbike', motoTex, 1, 0);
 check('motorbike side view displays 44px wide, mirrored moving right',
   Math.abs(Math.abs(mR.width) - 44) < 0.01 && mR.scale.x < 0,
   'width=' + mR.width.toFixed(1) + ' scale.x=' + mR.scale.x.toFixed(2));
-var mL = runRide('motorbike', motoTex, -1);
+var mL = runRide('motorbike', motoTex, -1, 0);
 check('motorbike side view displays 44px wide, unflipped moving left',
   Math.abs(mL.width - 44) < 0.01 && mL.scale.x > 0, 'width=' + mL.width.toFixed(1));
-var rF = runRide('', { bicycle: realBikeTex }, 0);
+var rF = runRide('', bikeTexMap, 0, 0);
 check('ride sprite hidden on foot', rF.visible === false);
-// Source-level guard: the bug line must never come back.
+// Source-level guards: the 5e5a2bc bug line must never come back, the
+// bicycle branch must pick its view from the ride direction (same
+// dominant-axis rule as the motorbike), flip the side view by direction,
+// and anchor on the ground line — and the parked bicycle must use the
+// new side view (falling back to the old texture).
 check('no bare rideSpr.scale.x reset to 1 anywhere in main.js',
   mainSrc.indexOf('rideSpr.scale.x = 1;') < 0);
-check('bicycle branch flips from lastInput.dx (matches the rider)',
-  /if \(lastInput\.dx < -0\.1\) rideSpr\.scale\.x = -Math\.abs\(rideSpr\.scale\.x\);/.test(mainSrc));
+check('bicycle branch picks the view from the ride direction',
+  /var view = dir === 'up' \? 'back' : \(dir === 'down' \? 'front' : 'side'\);/.test(mainSrc));
+check('bicycle side view flips by direction (right = mirrored)',
+  /if \(view === 'side'\) scaleX = \(dir === 'right'\) \? -1 : 1;/.test(mainSrc));
+check('bicycle branch anchors on the ground line per frame',
+  /rideSpr\.anchor\.set\(0\.5, spec\.ground \/ spec\.h\);/.test(mainSrc));
+check('bicycle branch falls back to the old texture when a view is missing',
+  /var tex = TEX\[spec\.key\] \|\| TEX\.bicycle;/.test(mainSrc));
+check('parked bicycle uses the new side view (falls back to the old texture)',
+  /TEX\.bikeSide \|\| TEX\.bicycle/.test(mainSrc));
+check('parked bicycle is 40px wide (user fit 2026-11-29)',
+  /if \(id === 'bicycle'\) \{ spr\.width = 40; spr\.height = 40 \* tex\.height \/ tex\.width; \}/.test(mainSrc));
+// Rider fit (2026-11-29, user decision — bike 40px): the rider sprite
+// sits 2px lower while riding (y -1 instead of the makeFullBody -3) so
+// the seat sits deeper on the saddle and the hands closer to the grips.
+// Run the REAL playerApplyFrame against a stub and lock the offset.
+var keyFnBody = extractFnBody(mainSrc, 'function playerFrameKey(state, frame) {');
+var applyFnBody = extractFnBody(mainSrc, 'function playerApplyFrame(t) {');
+check('playerApplyFrame + playerFrameKey bodies extract for simulation', !!keyFnBody && !!applyFnBody);
+var riderFactory = (keyFnBody && applyFnBody) ? new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES',
+  'function playerFrameKey(state, frame) {' + keyFnBody + '}\n' +
+  'function playerApplyFrame(t) {' + applyFnBody + '}\n' +
+  'return { playerFrameKey: playerFrameKey, playerApplyFrame: playerApplyFrame };') : null;
+(function () {
+  if (!riderFactory) return;
+  var TEX2 = {
+    player_ride_0: { width: 280, height: 280 },
+    player2_stand_front: { width: 880, height: 870 }
+  };
+  var P2F = {
+    stand: { front: 'player2_stand_front', side: 'player2_stand_side', back: 'player2_stand_back' },
+    walk: { front: ['player2_walk_front_0', 'player2_walk_front_1'], side: ['player2_walk_side_0', 'player2_walk_side_1'], back: ['player2_walk_back_0', 'player2_walk_back_1'] },
+    fall: { front: 'player2_fall_front', side: 'player2_fall_side', back: 'player2_fall_back' },
+    ride: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
+  };
+  var ap = riderFactory(TEX2, 40, P2F);
+  function fakeRider(state) {
+    return { spr: { texture: null, width: 0, height: 0, position: { x: 0, y: -3 } }, animState: state, animFrame: 0 };
+  }
+  var tRide = fakeRider('ride');
+  ap.playerApplyFrame(tRide);
+  check('rider sits 2px lower while riding (sprite y -1, was -3)',
+    tRide.spr.position.y === -1, 'y=' + tRide.spr.position.y);
+  var tFoot = fakeRider('stand_front');
+  ap.playerApplyFrame(tFoot);
+  check('rider offset restored on foot (sprite y -3)',
+    tFoot.spr.position.y === -3, 'y=' + tFoot.spr.position.y);
+})();
+check('playerApplyFrame lowers the rider while riding (ride -> y -1, else -3)',
+  /t\.spr\.position\.y = t\.animState === 'ride' \? -1 : -3;/.test(mainSrc));
 
 // ---- summary ----------------------------------------------------------------
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
