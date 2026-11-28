@@ -284,6 +284,12 @@
     carTaxi: 'assets/urban/vehicles/car_taxi.png',
     carPolice: 'assets/urban/vehicles/car_police.png',
     carAmbulance: 'assets/urban/vehicles/car_ambulance.png',
+    // Ambulance 4-view (2026-11-28): distinct front/back/left/right
+    // frames, all 64x48, white cab + red stripe (matches car_ambulance).
+    ambFront: 'assets/urban/vehicles/amb_front.png',
+    ambBack: 'assets/urban/vehicles/amb_back.png',
+    ambLeft: 'assets/urban/vehicles/amb_left.png',
+    ambRight: 'assets/urban/vehicles/amb_right.png',
     carBus: 'assets/urban/vehicles/car_bus.png',
     carTruck: 'assets/urban/vehicles/car_truck.png',
     carVendor: 'assets/urban/vehicles/car_vendor.png',
@@ -394,6 +400,26 @@
   // the same road path (RoadNet.findRoadPath) at the same 240 px/s.
   var ambulances = {};
   var AMB_CLIENT_SPEED = 240, AMB_GATE_X = 4125, AMB_GATE_Y = 2050;
+  // Ambulance 4-view (2026-11-28): the victim rides INSIDE the ambulance —
+  // their container is hidden from pickup until delivery/cancel. A plain
+  // visible=false would be undone next frame by updateCulling (it forces
+  // player.visible = true and re-culls remotes), so the flag owns it.
+  var playerHiddenInAmb = false;
+  function setVictimHidden(victimId, hidden) {
+    if (victimId === mySessionId) {
+      playerHiddenInAmb = hidden;
+      if (player) player.visible = !hidden;
+      // The local speech bubble is world-space, not a child of the player
+      // container — hide it too so it does not float at the pickup spot.
+      if (hidden && bubble) bubble.visible = false;
+    } else {
+      var rp = remotePlayers[victimId];
+      if (rp) {
+        rp.hiddenInAmb = hidden;
+        if (rp.container) rp.container.visible = !hidden;
+      }
+    }
+  }
   function clearLocalTraffic() {
     // Remove the local sim sprites + their cullables so the server traffic
     // can take over (online) without double cars or stale cull entries.
@@ -1115,17 +1141,35 @@
     for (var i = 0; i < traffic.length; i++) renderTrafficVehicle(traffic[i]);
     checkOfflineAccident();
   }
-  // Bot 1+2: AMBULANCE render — reuses the existing car_ambulance.png
-  // (38x21 side view facing right, already in TEX; parked at the
-  // hospital). NO new raster art. A red beacon child pulses on a run;
-  // the sprite flips horizontally heading west (texture faces right),
-  // N/S reuse the side view (same 2.5D scheme as traffic cars).
+  // Bot 1+2: AMBULANCE render — 4-view frames (2026-11-28): front/back/
+  // left/right, all 64x48 on one canvas, so one display width (66) fits
+  // every view. Heading quadrants, same scheme as the traffic cars —
+  // never rotate the sprite. Left/right are distinct frames, so there is
+  // NO horizontal flip any more (the old single side view flipped west).
+  // A red beacon child pulses on a run. Falls back to car_ambulance.png
+  // when a 4-view frame failed to load.
+  function ambViewForHeading(heading) {
+    var h = heading;
+    while (h > Math.PI) h -= 2 * Math.PI;
+    while (h < -Math.PI) h += 2 * Math.PI;
+    if (h >= -Math.PI / 4 && h < Math.PI / 4) return 'right';
+    if (h >= Math.PI / 4 && h < 3 * Math.PI / 4) return 'front';
+    if (h >= -3 * Math.PI / 4 && h < -Math.PI / 4) return 'back';
+    return 'left';
+  }
+  function ambTexForView(view) {
+    if (view === 'front') return TEX.ambFront || TEX.carAmbulance;
+    if (view === 'back') return TEX.ambBack || TEX.carAmbulance;
+    if (view === 'left') return TEX.ambLeft || TEX.carAmbulance;
+    return TEX.ambRight || TEX.carAmbulance;
+  }
   function makeAmbulanceSprite(victimId, vx, vy) {
-    var tex = TEX.carAmbulance;
+    // Staged at the gate facing north (heading -PI/2) -> back view.
+    var tex = ambTexForView('back');
     if (!tex) return null;
     var amb = {
       victimId: victimId, phase: 'toVictim', x: AMB_GATE_X, y: AMB_GATE_Y,
-      heading: -Math.PI / 2, waypoints: null, wp: 0,
+      heading: -Math.PI / 2, view: 'back', waypoints: null, wp: 0,
       dispatchAt: Date.now() + 2000, // server waits ~2 s before driving
     };
     var spr = new PIXI.Sprite(tex);
@@ -1184,8 +1228,20 @@
       }
       amb.spr.position.set(amb.x, amb.y);
       amb.spr.zIndex = amb.y;
-      // Texture faces right: flip horizontally heading west.
-      amb.spr.scale.x = (Math.cos(amb.heading) < 0 ? -1 : 1) * amb.baseScale;
+      // 4-view: swap texture by heading quadrant (same scheme as the
+      // traffic cars); left/right are distinct frames, so no flip.
+      var view = ambViewForHeading(amb.heading);
+      if (view !== amb.view) {
+        amb.view = view;
+        var vtex = ambTexForView(view);
+        if (vtex) {
+          amb.spr.texture = vtex;
+          amb.baseScale = 66 / vtex.width;
+          amb.spr.scale.set(amb.baseScale);
+          amb.beacon.position.set(0, -amb.spr.height / 2 - 4);
+        }
+      }
+      amb.spr.scale.set(amb.baseScale);
     });
   }
   // Offline accident (2026-11-28): same rules as the server — a car that
@@ -3169,6 +3225,8 @@
     for (var i = 0; i < cullables.length; i++) {
       var c = cullables[i];
       c.obj.visible = !(c.x + c.w < left - pad || c.x > right + pad || c.y + c.h < top - pad || c.y > bottom + pad);
+      // Ambulance: a victim riding inside stays hidden even in view.
+      if (c.obj.userData && c.obj.userData.entry && c.obj.userData.entry.hiddenInAmb) c.obj.visible = false;
       // keep cull rect in sync for NPCs (they move)
       if (c.obj === player) continue;
     }
@@ -3179,7 +3237,7 @@
         cc.x = cc.obj.userData.x - 20; cc.y = cc.obj.userData.y - 30;
       }
     }
-    player.visible = true;
+    player.visible = !playerHiddenInAmb; // ambulance: a victim riding inside stays hidden
     radialMenu.visible = radialMenu.visible; // menu is world-space, stays with target
     bubble.visible = bubble.visible;
   }
@@ -3917,13 +3975,19 @@
       onAmbulance: function (msg) {
         if (!msg || !msg.victimId) return;
         var amb = ambulances[msg.victimId];
-        if (msg.phase === 'picked_up' && amb) {
-          amb.phase = 'toHospital';
-          amb.waypoints = (typeof RoadNet !== 'undefined' && RoadNet.findRoadPath)
-            ? RoadNet.findRoadPath(amb.x, amb.y, AMB_GATE_X, AMB_GATE_Y) : [{ x: AMB_GATE_X, y: AMB_GATE_Y }];
-          amb.wp = 0;
+        if (msg.phase === 'picked_up') {
+          // Victim rides INSIDE from here — hide their container (the
+          // lying victim used to render next to / dragged by the van).
+          setVictimHidden(msg.victimId, true);
+          if (amb) {
+            amb.phase = 'toHospital';
+            amb.waypoints = (typeof RoadNet !== 'undefined' && RoadNet.findRoadPath)
+              ? RoadNet.findRoadPath(amb.x, amb.y, AMB_GATE_X, AMB_GATE_Y) : [{ x: AMB_GATE_X, y: AMB_GATE_Y }];
+            amb.wp = 0;
+          }
         } else if (msg.phase === 'arrived') {
           removeAmbulanceSprite(msg.victimId);
+          setVictimHidden(msg.victimId, false);
           if (msg.victimId === mySessionId) {
             // Unfaint fix (2026-11-28): onAccident dims the victim with
             // vfx('faint') but the ambulance path never restored it — the
@@ -3937,6 +4001,7 @@
           }
         } else if (msg.phase === 'cancelled') {
           removeAmbulanceSprite(msg.victimId);
+          setVictimHidden(msg.victimId, false);
           // Same restore when the run is cancelled (doctor revive already
           // unfaints via onRevived; this covers the other cancel paths).
           // Skip while actually fainted — the faint flow owns the dim then.

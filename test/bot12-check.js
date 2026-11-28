@@ -260,6 +260,55 @@ ok('ambulance: arrival/cancel restores the faint dim (unfaint fix 2026-11-28)', 
   assert.ok(handler.slice(cancelledAt).includes("vfx('unfaint', player)"), 'cancelled must unfaint the local victim');
 });
 
+ok('ambulance: 4-view sprite by heading + victim hidden while riding (2026-11-28)', () => {
+  const MAIN = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
+  // TEX entries for the 4 views (white cab + red stripe, 64x48 each).
+  has(MAIN, /ambFront: 'assets\/urban\/vehicles\/amb_front\.png'/, 'ambFront TEX entry');
+  has(MAIN, /ambBack: 'assets\/urban\/vehicles\/amb_back\.png'/, 'ambBack TEX entry');
+  has(MAIN, /ambLeft: 'assets\/urban\/vehicles\/amb_left\.png'/, 'ambLeft TEX entry');
+  has(MAIN, /ambRight: 'assets\/urban\/vehicles\/amb_right\.png'/, 'ambRight TEX entry');
+  // Heading -> view mapping, run for real (same quadrants as traffic cars).
+  const fnSrc = MAIN.match(/function ambViewForHeading\(heading\) \{([\s\S]*?)\n  \}/);
+  assert.ok(fnSrc, 'ambViewForHeading exists');
+  const viewFor = new Function('heading', fnSrc[1]);
+  assert.equal(viewFor(0), 'right');
+  assert.equal(viewFor(Math.PI / 2), 'front');
+  assert.equal(viewFor(-Math.PI / 2), 'back');
+  assert.equal(viewFor(Math.PI), 'left');
+  assert.equal(viewFor(-Math.PI), 'left');
+  assert.equal(viewFor(3 * Math.PI / 4), 'left');
+  assert.equal(viewFor(-3 * Math.PI / 4), 'back');
+  assert.equal(viewFor(Math.PI / 4), 'front');
+  assert.equal(viewFor(-Math.PI / 4), 'right');
+  assert.equal(viewFor(2 * Math.PI), 'right'); // heading wraps
+  // updateAmbulances swaps the texture by view and never flips: left/right
+  // are distinct frames now (the old westbound scale.x flip is gone).
+  const updAt = MAIN.indexOf('function updateAmbulances');
+  assert.ok(updAt >= 0, 'updateAmbulances exists');
+  const upd = MAIN.slice(updAt, updAt + 2500);
+  assert.ok(upd.includes('ambViewForHeading(amb.heading)'), 'view picked from heading each tick');
+  assert.ok(upd.includes('amb.spr.texture = vtex'), 'texture swaps when the view changes');
+  assert.ok(!upd.includes('Math.cos(amb.heading) < 0'), 'no westbound scale.x flip');
+  assert.ok(upd.includes('amb.beacon.position.set(0, -amb.spr.height / 2 - 4)'), 'beacon re-seated on the new frame');
+  // Victim hidden on pickup, visible again on arrival/cancel.
+  const ambAt = MAIN.indexOf('onAmbulance: function (msg)');
+  assert.ok(ambAt >= 0, 'onAmbulance handler exists');
+  const ambH = MAIN.slice(ambAt, ambAt + 3000);
+  const pickedAt = ambH.indexOf("msg.phase === 'picked_up'");
+  const arrivedAt = ambH.indexOf("msg.phase === 'arrived'");
+  const cancelledAt = ambH.indexOf("msg.phase === 'cancelled'");
+  assert.ok(pickedAt >= 0 && arrivedAt > pickedAt && cancelledAt > arrivedAt, 'picked_up/arrived/cancelled branches exist');
+  assert.ok(ambH.slice(pickedAt, arrivedAt).includes('setVictimHidden(msg.victimId, true)'), 'picked_up hides the victim');
+  assert.ok(ambH.slice(arrivedAt, cancelledAt).includes('setVictimHidden(msg.victimId, false)'), 'arrived restores the victim');
+  assert.ok(ambH.slice(cancelledAt).includes('setVictimHidden(msg.victimId, false)'), 'cancelled restores the victim');
+  assert.ok(ambH.includes("vfx('unfaint', player)"), '5386b259 unfaint fix survives');
+  // A plain visible=false would be undone next frame by updateCulling
+  // (it forces player.visible = true and re-culls remotes), so the
+  // hidden flag must own it in the culling pass.
+  assert.ok(MAIN.includes('player.visible = !playerHiddenInAmb'), 'culling respects the local hidden flag');
+  assert.ok(MAIN.includes('userData.entry.hiddenInAmb) c.obj.visible = false'), 'culling hides riding remotes');
+});
+
 process.on('exit', () => {
   console.log(`\nbot12-check: ${pass} passed, ${fail} failed`);
 });
