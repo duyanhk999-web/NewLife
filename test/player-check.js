@@ -3,8 +3,9 @@
    assets/characters/player-v2/ (CHARACTER ASSET SPEC v2: stand 3 angles,
    walk 3 angles x 2 steps, fall 3 angles; side view flipped in code),
    mirroring the cô ba v2 animator. States are '<motion>_<view>':
-   stand/walk/run x front/side/back, plus ride (the OLD side-view frames —
-   no v2 ride pose exists yet) and fall_front (faint). Sprint reuses the
+   stand/walk/run x front/side/back, plus ride (the v3 SEATED poses —
+   player-v3/ride_side_clean/front/back, one frame per direction; the
+   vehicle stays its side view) and fall_front (faint). Sprint reuses the
    walk frames (the higher speed already steps them faster), so there is
    no run row. Walk steps advance by DISTANCE traveled (~14px/step), not
    wall-clock, so the feet match ground speed and stop when the player
@@ -56,7 +57,7 @@ function extractFn(src, sig) {
 }
 var facingSrc = extractFn(mainSrc, 'function playerFacing(dx, dy)');
 var stateSrc = extractFn(mainSrc, 'function playerAnimState(riding, fainted, sprinting, moving, dx, dy, lastFacing)');
-var keySrc = extractFn(mainSrc, 'function playerFrameKey(state, frame)');
+var keySrc = extractFn(mainSrc, 'function playerFrameKey(state, frame, view)');
 var animSrc = extractFn(mainSrc, 'function updatePlayerAnim(t, dt, state, dist, dx, dy)');
 var applySrc = extractFn(mainSrc, 'function playerApplyFrame(t)');
 check('playerFacing exists in src/main.js', !!facingSrc);
@@ -91,6 +92,21 @@ for (var ri = 0; ri < 4; ri++) {
   if (new RegExp("player_ride_" + ri + ":\\s*'assets/characters/player/ride_" + ri + "\\.png'").test(mainSrc)) rideFound++;
 }
 check('4 player_ride_* ASSET_FILES entries kept (old side-view ride frames)', rideFound === 4, 'found=' + rideFound);
+var v3ride = {
+  player3_ride_side_clean: 'assets/characters/player-v3/ride_side_clean.png',
+  player3_ride_front: 'assets/characters/player-v3/ride_front.png',
+  player3_ride_back: 'assets/characters/player-v3/ride_back.png'
+};
+var v3found = 0, v3bad = [];
+Object.keys(v3ride).forEach(function (key) {
+  var m = mainSrc.match(new RegExp(key + ":\\s*'([^']+)'"));
+  if (m) { v3found++; if (m[1] !== v3ride[key]) v3bad.push(m[1] + ' != ' + v3ride[key]); }
+});
+check('3 player3_ride_* ASSET_FILES entries (v3 seated poses)', v3found === 3, 'found=' + v3found);
+check('all player3_ride entries point at assets/characters/player-v3/', v3bad.length === 0, v3bad.join(', '));
+check('PLAYER2_FRAMES.ride is per-direction (side/front/back) with a rideOld fallback list',
+  /ride: \{ side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' \}/.test(mainSrc) &&
+  /rideOld: \['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3'\]/.test(mainSrc));
 check('no old player_walk_/player_run_ ASSET_FILES entries remain',
   !/player_(walk|run)_\d:\s*'assets\/characters\/player\//.test(mainSrc));
 check('PLAYER_STEP_PX is 14 (one frame per ~14px traveled, distance-based)',
@@ -141,7 +157,8 @@ var PLAYER2_FRAMES = {
     back: ['player2_walk_back_0', 'player2_walk_back_1']
   },
   fall: { front: 'player2_fall_front', side: 'player2_fall_side', back: 'player2_fall_back' },
-  ride: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
+  ride: { side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' },
+  rideOld: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
 };
 var PLAYER_STEP_PX = 14;
 var CHAR_H = 40;
@@ -205,9 +222,10 @@ check('key: walk_side 0/1 resolve to the walk side frames',
 check('key: run_back shares the walk back frames (no run row)',
   anim.playerFrameKey('run_back', 0) === 'player2_walk_back_0' &&
   anim.playerFrameKey('run_back', 1) === 'player2_walk_back_1');
-check('key: ride 0..3 resolve to the old ride frames',
-  anim.playerFrameKey('ride', 0) === 'player_ride_0' &&
-  anim.playerFrameKey('ride', 3) === 'player_ride_3');
+check('key: ride resolves per view (default side, front, back)',
+  anim.playerFrameKey('ride', 0) === 'player3_ride_side_clean' &&
+  anim.playerFrameKey('ride', 0, 'front') === 'player3_ride_front' &&
+  anim.playerFrameKey('ride', 0, 'back') === 'player3_ride_back');
 check('key: fall_front resolves to the fall front frame',
   anim.playerFrameKey('fall_front', 0) === 'player2_fall_front');
 
@@ -231,6 +249,9 @@ check('animator with all textures null is a no-op, no throw', !threw && tNull.sp
 var TEX = { heroFull: fakeTex('heroFull', 100, 200) };
 v2keys.forEach(function (k) { TEX[k] = fakeTex(k, 880, 870); });
 for (var ri2 = 0; ri2 < 4; ri2++) TEX['player_ride_' + ri2] = fakeTex('player_ride_' + ri2, 280, 280);
+['player3_ride_side_clean', 'player3_ride_front', 'player3_ride_back'].forEach(function (k) {
+  TEX[k] = fakeTex(k, 228, 431);
+});
 var animFull = makeAnim(TEX);
 var t = makeT();
 t.spr.texture = TEX.player2_stand_front; t.spr.height = 40; t.spr.width = 40;
@@ -274,16 +295,41 @@ animFull.updatePlayerAnim(t, 0.16, 'run_back', 14, 0, -14);
 check('sprint: run_back reuses the walk back frames (walk_back_1 after 14px)',
   t.animState === 'run_back' && t.spr.texture === TEX.player2_walk_back_1,
   t.animState + ' ' + (t.spr.texture && t.spr.texture.name));
-// ride: old 4-frame side-view list, flip by direction
+// ride: v3 seated poses, one frame per direction (cycle length 1),
+// view follows the dominant movement axis, persists while stopped
 animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
-check('ride: texture swaps to ride_1 after 14px, side view mirrored moving right',
-  t.animState === 'ride' && t.animFrame === 1 && t.spr.texture === TEX.player_ride_1 && t.face.scale.x === -1,
+check('ride: moving right -> side pose, frame stays 0 (cycle 1), mirrored',
+  t.animState === 'ride' && t.animFrame === 0 && t.spr.texture === TEX.player3_ride_side_clean && t.face.scale.x === -1,
   t.animState + '/' + t.animFrame + ' ' + (t.spr.texture && t.spr.texture.name) + ' scale.x=' + t.face.scale.x);
-animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
-animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
-animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
-check('ride: loops back to ride_0 after 4 advances', t.animFrame === 0 && t.spr.texture === TEX.player_ride_0,
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 0, 14);
+check('ride: moving down -> front pose, face unmirrored (+1)',
+  t.animState === 'ride' && t.spr.texture === TEX.player3_ride_front && t.face.scale.x === 1,
+  t.animState + ' ' + (t.spr.texture && t.spr.texture.name) + ' scale.x=' + t.face.scale.x);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 0, -14);
+check('ride: moving up -> back pose, face unmirrored (+1)',
+  t.animState === 'ride' && t.spr.texture === TEX.player3_ride_back && t.face.scale.x === 1,
+  t.animState + ' ' + (t.spr.texture && t.spr.texture.name) + ' scale.x=' + t.face.scale.x);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 0, 0, 0); // idle while riding: view persists
+check('ride: idle keeps the last view (back after moving up)',
+  t.animState === 'ride' && t.spr.texture === TEX.player3_ride_back,
+  t.animState + ' ' + (t.spr.texture && t.spr.texture.name));
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 0, -14);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 0, -14);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 0, -14);
+check('ride: frame stays 0 after repeated 14px steps (single-frame cycle, no vehicle cycle)',
+  t.animFrame === 0 && t.spr.texture === TEX.player3_ride_back,
   'frame=' + t.animFrame + ' ' + (t.spr.texture && t.spr.texture.name));
+// ride fallback: v3 pose PNGs missing -> old side-view ride frames
+var TEXnoV3 = { heroFull: fakeTex('heroFull', 100, 200) };
+v2keys.forEach(function (k) { TEXnoV3[k] = fakeTex(k, 880, 870); });
+for (var ri3 = 0; ri3 < 4; ri3++) TEXnoV3['player_ride_' + ri3] = fakeTex('player_ride_' + ri3, 280, 280);
+var animNoV3 = makeAnim(TEXnoV3);
+var tNoV3 = makeT();
+tNoV3.spr.texture = TEXnoV3.player2_stand_front; tNoV3.spr.height = 40; tNoV3.spr.width = 40;
+animNoV3.updatePlayerAnim(tNoV3, 0.16, 'ride', 14, 14, 0);
+check('ride fallback: v3 pose missing -> old player_ride_0 texture, no throw',
+  tNoV3.animState === 'ride' && tNoV3.spr.texture === TEXnoV3.player_ride_0,
+  tNoV3.animState + ' ' + (tNoV3.spr.texture && tNoV3.spr.texture.name));
 // faint: fall_front, flip frozen
 t.face.scale.x = -1;
 animFull.updatePlayerAnim(t, 0.16, 'fall_front', 0, 0, 0);

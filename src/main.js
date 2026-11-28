@@ -296,6 +296,15 @@
     bikeSide: 'assets/urban/vehicles/bike_side.png',
     bikeFront: 'assets/urban/vehicles/bike_front.png',
     bikeBack: 'assets/urban/vehicles/bike_back.png',
+    // New motorbike vehicle (2026-11-29): pixel-art blue scooter with
+    // rear delivery box, side view only, faces LEFT, 1098x1079. Only
+    // frame 0 is wired: frame 1 is misaligned (silhouette IoU 0.765,
+    // wheels ~27px off, rear extends ~127px further), so cycling the
+    // pair would make the bike jump; spoke rotation is invisible at
+    // 44px display width anyway. The v2 rider poses that were baked
+    // onto this canvas (rider-frames/) are NOT used — the rider is the
+    // v3 seated poses below (white t-shirt, blue jeans).
+    mbSide0: 'assets/urban/vehicles/mb_side_0.png',
     carBus: 'assets/urban/vehicles/car_bus.png',
     carTruck: 'assets/urban/vehicles/car_truck.png',
     carVendor: 'assets/urban/vehicles/car_vendor.png',
@@ -340,9 +349,10 @@
     // mirroring the cô ba v2 animator. The old side-only walk/run rows
     // (player_walk_*/player_run_*) are no longer loaded — those 8 PNGs
     // under assets/characters/player/ are orphaned (the connector cannot
-    // delete files). Riding keeps the OLD side-view ride frames
-    // (player_ride_0..3) — no v2 ride pose exists yet; sprint reuses the
-    // walk frames.
+    // delete files). Riding uses the v3 seated poses below (user-supplied
+    // 2026-11-29: white t-shirt, blue jeans; one frame per direction);
+    // sprint reuses the walk frames. The old player_ride_0..3 entries
+    // are KEPT as the ride fallback when a v3 pose PNG is missing.
     player2_stand_front: 'assets/characters/player-v2/stand_front.png',
     player2_stand_side: 'assets/characters/player-v2/stand_side.png',
     player2_stand_back: 'assets/characters/player-v2/stand_back.png',
@@ -358,7 +368,15 @@
     player_ride_0: 'assets/characters/player/ride_0.png',
     player_ride_1: 'assets/characters/player/ride_1.png',
     player_ride_2: 'assets/characters/player/ride_2.png',
-    player_ride_3: 'assets/characters/player/ride_3.png'
+    player_ride_3: 'assets/characters/player/ride_3.png',
+    // v3 seated rider poses (2026-11-29, user-supplied): rider alone, no
+    // vehicle. ride_side_clean is ride_side with the 2 detached floating
+    // fragments of the broken rear leg erased (source-art defect: thigh
+    // cut by a diagonal slash; the erased composite was verified clean —
+    // the thigh stub ends behind the bike frame). Side faces LEFT.
+    player3_ride_side_clean: 'assets/characters/player-v3/ride_side_clean.png',
+    player3_ride_front: 'assets/characters/player-v3/ride_front.png',
+    player3_ride_back: 'assets/characters/player-v3/ride_back.png'
   };
   var FULL_TEX = { hero: 'heroFull', citizen: 'heroFull', guide: 'taxiFull', shipper: 'shipperFull', bread: 'breadFull', taxi: 'taxiFull', police: 'policeFull', thug: 'thugFull', student: 'studentFull' };
   // Building sprite per id (Map v2 §6): roof crops where FLUX drew a 3/4
@@ -688,9 +706,15 @@
       back: ['player2_walk_back_0', 'player2_walk_back_1']
     },
     fall: { front: 'player2_fall_front', side: 'player2_fall_side', back: 'player2_fall_back' },
-    // Ride keeps the OLD 4-frame side-view list (assets/characters/player/
-    // ride_*) — the walk lists above are NOT used for riding.
-    ride: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
+    // Ride uses the v3 seated poses (2026-11-29): one frame per
+    // direction (side/front/back) — the rider changes view with the
+    // ride direction while the vehicle stays its side view. The old
+    // 4-frame side-view list is kept as rideOld, the fallback when a
+    // v3 pose PNG is missing (playerApplyFrame). The motorbike vehicle
+    // pair does NOT cycle (frame 1 is misaligned), so the ride cycle
+    // length is 1 — see updatePlayerAnim.
+    ride: { side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' },
+    rideOld: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
   };
   var PLAYER_STEP_PX = 14; // distance-based stepping: one frame per ~14px traveled
   var PLAYER_RUN_SPEED = 240; // px/s: remotes faster than this are sprinting (walk 180, sprint 300)
@@ -713,9 +737,11 @@
   }
   // Resolve a state to its texture key (extracted by test/player-check.js).
   // walk/run share the walk frame lists (sprint reuses them); ride uses
-  // the old 4-frame side-view list; fall is always the front frame.
-  function playerFrameKey(state, frame) {
-    if (state === 'ride') return PLAYER2_FRAMES.ride[frame % 4];
+  // the v3 seated pose for the ride view (side/front/back, one frame per
+  // direction — `view` comes from t.rideView, default side); fall is
+  // always the front frame.
+  function playerFrameKey(state, frame, view) {
+    if (state === 'ride') return PLAYER2_FRAMES.ride[view || 'side'];
     if (state === 'fall_front') return PLAYER2_FRAMES.fall.front;
     var parts = state.split('_'); // e.g. ['walk', 'side'] or ['stand', 'front']
     if (parts[0] === 'stand') return PLAYER2_FRAMES.stand[parts[1]];
@@ -738,6 +764,15 @@
   // the flip is frozen with the pose.
   function updatePlayerAnim(t, dt, state, dist, dx, dy) {
     if (!t.spr) return;
+    if (state === 'ride') {
+      // Ride is direction-aware (v3 poses, 2026-11-29): the view follows
+      // the dominant movement axis (same rule as playerFacing); while
+      // stopped the last view persists (same rule as the vehicle
+      // branch's rideDir), so the pose never snaps to side at a stop.
+      if (Math.abs(dy) > Math.abs(dx)) t.rideView = dy < 0 ? 'back' : 'front';
+      else if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) t.rideView = 'side';
+      if (!t.rideView) t.rideView = 'side';
+    }
     if (state.indexOf('walk_') === 0 || state.indexOf('run_') === 0) {
       t.facing = playerFacing(dx, dy);
     }
@@ -749,14 +784,20 @@
       t.animDist += dist;
       while (t.animDist >= PLAYER_STEP_PX) {
         t.animDist -= PLAYER_STEP_PX;
-        var frames = state === 'ride' ? PLAYER2_FRAMES.ride : PLAYER2_FRAMES.walk[t.facing];
-        t.animFrame = (t.animFrame + 1) % frames.length;
+        // Ride has one rider frame per direction and a static vehicle
+        // (the motorbike frame pair is misaligned, so it does not
+        // cycle): the cycle length is 1, the frame index stays 0 and
+        // only the view (t.rideView) changes the texture. Walk/run
+        // keep their 2-frame lists.
+        var cycleLen = state === 'ride' ? 1 : PLAYER2_FRAMES.walk[t.facing].length;
+        t.animFrame = (t.animFrame + 1) % cycleLen;
         playerApplyFrame(t);
       }
     }
     if (t.face && state !== 'fall_front') {
-      // Ride is a side view even though t.facing keeps the last walk facing.
-      var view = state === 'ride' ? 'side' : t.facing;
+      // Ride uses t.rideView (not t.facing, which keeps the last walk
+      // facing); the flip rule is the same — side faces left as drawn.
+      var view = state === 'ride' ? (t.rideView || 'side') : t.facing;
       if (view === 'side') {
         if (dx < -0.1) t.face.scale.x = 1;
         else if (dx > 0.1) t.face.scale.x = -1;
@@ -766,7 +807,9 @@
     }
   }
   function playerApplyFrame(t) {
-    var key = playerFrameKey(t.animState, t.animFrame);
+    var key = t.animState === 'ride'
+      ? playerFrameKey(t.animState, t.animFrame, t.rideView || 'side')
+      : playerFrameKey(t.animState, t.animFrame);
     // Ride fit (2026-11-29, user decision — bike 40px): while riding the
     // rider sits 2px lower (sprite y -1 instead of the makeFullBody -3)
     // so the seat sits deeper on the saddle and the hands sit closer to
@@ -774,6 +817,12 @@
     // stub (spr without position) working; the real sprite always has it.
     if (t.spr.position) t.spr.position.y = t.animState === 'ride' ? -1 : -3;
     var tex = TEX[key];
+    // Ride fallback: a missing v3 pose PNG (not uploaded yet) falls back
+    // to the old side-view ride frames instead of freezing the rider on
+    // a stand/walk texture. Other states keep the existing null-skip.
+    if (!tex && t.animState === 'ride' && PLAYER2_FRAMES.rideOld) {
+      tex = TEX[PLAYER2_FRAMES.rideOld[t.animFrame % PLAYER2_FRAMES.rideOld.length]];
+    }
     if (!tex) return;
     if (t.spr.texture !== tex) t.spr.texture = tex;
     // Frames are near-square canvases (same pipeline as cô ba v2):
@@ -2001,6 +2050,20 @@
       }
     });
   }
+  // Ride layer order (user rule, 2026-11-29): riding DOWN (front view)
+  // the vehicle draws ON TOP of the rider (basket/handlebars occlude
+  // the rider's lap); riding UP (back) and sideways the rider draws on
+  // top. rideSpr starts at index 1 (behind face, above the shadow);
+  // move it just above face when the vehicle goes on top. The index
+  // math is relative to the face container, so the name/job labels
+  // above it are untouched. Called by both vehicle branches below.
+  function setRideLayerOnTop(onTop) {
+    if (!rideSpr || !player || !playerAnim.face) return;
+    var faceIdx = player.getChildIndex(playerAnim.face);
+    var rideIdx = player.getChildIndex(rideSpr);
+    if (onTop && rideIdx < faceIdx) player.setChildIndex(rideSpr, faceIdx);
+    else if (!onTop && rideIdx > faceIdx) player.setChildIndex(rideSpr, faceIdx);
+  }
   // Ridden vehicle under the player: the bike sprite is a child of the
   // player container (index 1, behind the face, above the shadow), so it
   // follows the player and the camera for free. Texture + size follow the
@@ -2059,10 +2122,28 @@
       var scaleX = 1;
       if (view === 'side') scaleX = (dir === 'right') ? -1 : 1;
       rideSpr.scale.x = scaleX * Math.abs(rideSpr.scale.x);
+      setRideLayerOnTop(view === 'front');
       rideSpr.visible = true;
       return;
     }
-    // Motorbike: 4-directional 2.5D sprite matching movement direction
+    // Motorbike: new pixel-art blue scooter (2026-11-29,
+    // assets/urban/vehicles/mb_side_0.png, side view only, faces LEFT)
+    // + v3 seated rider poses. The vehicle has NO front/back frames:
+    // the rider changes view by direction (t.rideView) while the
+    // vehicle stays the side view, flipped for right (same as before).
+    // Display width 44px (same as the old motorbike side view):
+    // seat-to-seat fit composite-verified at this size — rider seat on
+    // the saddle, hands on the grips, feet on the pegs. Position is
+    // seat-aligned per rider view (the side seat sits +8px right of
+    // centre, front/back seats are centred): side (3, 0), down (-5, -1),
+    // up (-5, 0). Layer order (user rule): down (front view) -> vehicle
+    // ON TOP of the rider; up/side -> rider on top. Missing new PNG
+    // falls back to the old model sprites (44px side / 28px up-down),
+    // then the old motorbike prop — the game never breaks before it
+    // lands. The second vehicle frame (mb_side_1) is NOT cycled: it is
+    // misaligned vs frame 0 (silhouette IoU 0.765, wheels ~27px off),
+    // so cycling would make the bike jump; spoke rotation is invisible
+    // at 44px anyway.
     var bikeType = playerState.bikeType || 'scooter_red';
     var inp = lastInput;
     var dir = playerState.rideDir || 'down';
@@ -2074,32 +2155,27 @@
       dir = 'up';
     }
     playerState.rideDir = dir;
-
-    var sprTex, scaleX = 1, baseW = 34;
-    if (dir === 'right') {
-      sprTex = TEX[bikeType + '_side'];
-      scaleX = -1;
-      baseW = 44;
-    } else if (dir === 'left') {
-      sprTex = TEX[bikeType + '_side'];
-      scaleX = 1;
-      baseW = 44;
-    } else if (dir === 'up') {
-      sprTex = TEX[bikeType + '_up'];
-      scaleX = 1;
-      baseW = 28;
-    } else {
-      sprTex = TEX[bikeType + '_down'];
-      scaleX = 1;
-      baseW = 28;
+    var view = dir === 'up' ? 'back' : (dir === 'down' ? 'front' : 'side');
+    var mbPos = { side: [3, 0], front: [-5, -1], back: [-5, 0] }[view];
+    var sprTex = TEX.mbSide0;
+    var mbW = 44;
+    if (!sprTex) {
+      // Fallback (new PNG missing): old 3-direction model sprites.
+      sprTex = (dir === 'right' || dir === 'left') ? TEX[bikeType + '_side']
+        : (dir === 'up' ? TEX[bikeType + '_up'] : TEX[bikeType + '_down']);
+      sprTex = sprTex || TEX.motorbike;
+      mbW = (dir === 'up' || dir === 'down') ? 28 : 44;
     }
-    sprTex = sprTex || TEX.motorbike;
     if (sprTex) {
       if (rideSpr.texture !== sprTex) rideSpr.texture = sprTex;
-      rideSpr.width = baseW;
-      rideSpr.height = baseW * sprTex.height / sprTex.width;
+      rideSpr.anchor.set(0.5, 0.5);
+      rideSpr.width = mbW;
+      rideSpr.height = mbW * sprTex.height / sprTex.width;
+      var scaleX = (view === 'side' && dir === 'right') ? -1 : 1;
       rideSpr.scale.x = scaleX * Math.abs(rideSpr.scale.x);
-      rideSpr.position.set(0, dir === 'up' ? 2 : 8);
+      if (sprTex === TEX.mbSide0) rideSpr.position.set(mbPos[0], mbPos[1]);
+      else rideSpr.position.set(0, dir === 'up' ? 2 : 8);
+      setRideLayerOnTop(view === 'front');
       rideSpr.visible = true;
     }
   }

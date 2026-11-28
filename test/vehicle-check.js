@@ -305,7 +305,13 @@ function extractFnBody(src, decl) {
 }
 var rideFnBody = extractFnBody(mainSrc, 'function syncRideSprite() {');
 check('syncRideSprite body extracts for simulation', !!rideFnBody);
-var rideFn = rideFnBody ? new Function('currentRidingId', 'TEX', 'rideSpr', 'playerState', 'lastInput', rideFnBody) : null;
+// syncRideSprite calls setRideLayerOnTop (a module-level helper in
+// main.js, not part of the extracted body), so the simulation passes a
+// recording stub as a 6th parameter — the stub records the layer
+// decision (vehicle on top or not) for the layer-order checks below.
+var layerCalls = [];
+function layerStub(onTop) { layerCalls.push(onTop); }
+var rideFn = rideFnBody ? new Function('currentRidingId', 'TEX', 'rideSpr', 'playerState', 'lastInput', 'setRideLayerOnTop', rideFnBody) : null;
 var bikeTexMap = {
   bikeSide: { width: 352, height: 231 },
   bikeFront: { width: 157, height: 232 },
@@ -316,7 +322,7 @@ function runRide(ridingId, texMap, dx, dy, bikeType, rideDir) {
   var spr = fakeRideSprite({ width: 1, height: 1 });
   if (!rideFn) return spr;
   var ps = { bikeType: bikeType || 'scooter_red', rideDir: rideDir || 'down' };
-  rideFn(function () { return ridingId; }, texMap, spr, ps, { dx: dx, dy: dy });
+  rideFn(function () { return ridingId; }, texMap, spr, ps, { dx: dx, dy: dy }, layerStub);
   return spr;
 }
 // Bicycle, moving left: side view (faces LEFT as drawn), 40px wide.
@@ -358,8 +364,8 @@ check('bicycle back view height ~26.9px, anchored on its ground line',
 (function () {
   var spr = fakeRideSprite({ width: 1, height: 1 });
   var ps = { bikeType: 'scooter_red', rideDir: 'down' };
-  rideFn(function () { return 'bicycle'; }, bikeTexMap, spr, ps, { dx: -1, dy: 0 });
-  rideFn(function () { return 'bicycle'; }, bikeTexMap, spr, ps, { dx: 0, dy: 0 });
+  rideFn(function () { return 'bicycle'; }, bikeTexMap, spr, ps, { dx: -1, dy: 0 }, layerStub);
+  rideFn(function () { return 'bicycle'; }, bikeTexMap, spr, ps, { dx: 0, dy: 0 }, layerStub);
   check('bicycle standing still keeps the side view + left flip',
     spr.texture === bikeTexMap.bikeSide && Math.abs(spr.width - 40) < 0.01 && spr.scale.x > 0 && ps.rideDir === 'left',
     'width=' + spr.width.toFixed(1) + ' scale.x=' + spr.scale.x.toFixed(3) + ' rideDir=' + ps.rideDir);
@@ -376,13 +382,21 @@ var motoTex = {
   scooter_red_down: { width: 60, height: 90 },
   motorbike: { width: 80, height: 120 },
 };
+// These two now exercise the FALLBACK path (no mbSide0 in the map):
+// the old 3-direction model sprites at 44px side / 28px up-down.
 var mR = runRide('motorbike', motoTex, 1, 0);
-check('motorbike side view displays 44px wide, mirrored moving right',
+check('motorbike fallback (no new PNG): side view 44px wide, mirrored moving right',
   Math.abs(Math.abs(mR.width) - 44) < 0.01 && mR.scale.x < 0,
   'width=' + mR.width.toFixed(1) + ' scale.x=' + mR.scale.x.toFixed(2));
 var mL = runRide('motorbike', motoTex, -1, 0);
-check('motorbike side view displays 44px wide, unflipped moving left',
+check('motorbike fallback (no new PNG): side view 44px wide, unflipped moving left',
   Math.abs(mL.width - 44) < 0.01 && mL.scale.x > 0, 'width=' + mL.width.toFixed(1));
+var mU = runRide('motorbike', motoTex, 0, -1);
+check('motorbike fallback (no new PNG): up view 28px wide, unflipped',
+  Math.abs(mU.width - 28) < 0.01 && mU.scale.x > 0, 'width=' + mU.width.toFixed(1));
+var mD = runRide('motorbike', motoTex, 0, 1);
+check('motorbike fallback (no new PNG): down view 28px wide, unflipped',
+  Math.abs(mD.width - 28) < 0.01 && mD.scale.x > 0, 'width=' + mD.width.toFixed(1));
 var rF = runRide('', bikeTexMap, 0, 0);
 check('ride sprite hidden on foot', rF.visible === false);
 // Source-level guards: the 5e5a2bc bug line must never come back, the
@@ -408,40 +422,184 @@ check('parked bicycle is 40px wide (user fit 2026-11-29)',
 // sits 2px lower while riding (y -1 instead of the makeFullBody -3) so
 // the seat sits deeper on the saddle and the hands closer to the grips.
 // Run the REAL playerApplyFrame against a stub and lock the offset.
-var keyFnBody = extractFnBody(mainSrc, 'function playerFrameKey(state, frame) {');
+var keyFnBody = extractFnBody(mainSrc, 'function playerFrameKey(state, frame, view) {');
 var applyFnBody = extractFnBody(mainSrc, 'function playerApplyFrame(t) {');
 check('playerApplyFrame + playerFrameKey bodies extract for simulation', !!keyFnBody && !!applyFnBody);
 var riderFactory = (keyFnBody && applyFnBody) ? new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES',
-  'function playerFrameKey(state, frame) {' + keyFnBody + '}\n' +
+  'function playerFrameKey(state, frame, view) {' + keyFnBody + '}\n' +
   'function playerApplyFrame(t) {' + applyFnBody + '}\n' +
   'return { playerFrameKey: playerFrameKey, playerApplyFrame: playerApplyFrame };') : null;
 (function () {
   if (!riderFactory) return;
   var TEX2 = {
     player_ride_0: { width: 280, height: 280 },
+    player_ride_1: { width: 280, height: 280 },
+    player_ride_2: { width: 280, height: 280 },
+    player_ride_3: { width: 280, height: 280 },
+    player3_ride_side_clean: { width: 228, height: 431 },
+    player3_ride_front: { width: 228, height: 431 },
+    player3_ride_back: { width: 228, height: 431 },
     player2_stand_front: { width: 880, height: 870 }
   };
   var P2F = {
     stand: { front: 'player2_stand_front', side: 'player2_stand_side', back: 'player2_stand_back' },
     walk: { front: ['player2_walk_front_0', 'player2_walk_front_1'], side: ['player2_walk_side_0', 'player2_walk_side_1'], back: ['player2_walk_back_0', 'player2_walk_back_1'] },
     fall: { front: 'player2_fall_front', side: 'player2_fall_side', back: 'player2_fall_back' },
-    ride: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
+    ride: { side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' },
+    rideOld: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
   };
   var ap = riderFactory(TEX2, 40, P2F);
-  function fakeRider(state) {
-    return { spr: { texture: null, width: 0, height: 0, position: { x: 0, y: -3 } }, animState: state, animFrame: 0 };
+  function fakeRider(state, rideView) {
+    return { spr: { texture: null, width: 0, height: 0, position: { x: 0, y: -3 } }, animState: state, animFrame: 0, rideView: rideView || 'side' };
   }
   var tRide = fakeRider('ride');
   ap.playerApplyFrame(tRide);
   check('rider sits 2px lower while riding (sprite y -1, was -3)',
     tRide.spr.position.y === -1, 'y=' + tRide.spr.position.y);
+  check('riding uses the v3 side pose by default (ride_side_clean)',
+    tRide.spr.texture === TEX2.player3_ride_side_clean,
+    tRide.spr.texture && tRide.spr.texture.width + 'x' + tRide.spr.texture.height);
+  var tFront = fakeRider('ride', 'front');
+  ap.playerApplyFrame(tFront);
+  check('riding down uses the v3 front pose',
+    tFront.spr.texture === TEX2.player3_ride_front);
+  var tBack = fakeRider('ride', 'back');
+  ap.playerApplyFrame(tBack);
+  check('riding up uses the v3 back pose',
+    tBack.spr.texture === TEX2.player3_ride_back);
   var tFoot = fakeRider('stand_front');
   ap.playerApplyFrame(tFoot);
   check('rider offset restored on foot (sprite y -3)',
     tFoot.spr.position.y === -3, 'y=' + tFoot.spr.position.y);
+  // Fallback: v3 pose PNG missing -> old side-view ride frames.
+  var TEX3 = { player_ride_0: TEX2.player_ride_0, player2_stand_front: TEX2.player2_stand_front };
+  var ap3 = riderFactory(TEX3, 40, P2F);
+  var tOld = fakeRider('ride');
+  ap3.playerApplyFrame(tOld);
+  check('rider falls back to the old ride frame when the v3 pose is missing',
+    tOld.spr.texture === TEX3.player_ride_0);
 })();
 check('playerApplyFrame lowers the rider while riding (ride -> y -1, else -3)',
   /t\.spr\.position\.y = t\.animState === 'ride' \? -1 : -3;/.test(mainSrc));
+
+// ---- 7. motorbike: new blue scooter + v3 seated rider (2026-11-29) --
+// The vehicle is a single side-view frame (mb_side_0, 1098x1079, faces
+// LEFT, blue scooter with rear delivery box); the second frame
+// (mb_side_1) is MISALIGNED vs frame 0 (silhouette IoU 0.765, wheels
+// ~27px off) and must NOT be wired — cycling it would make the bike
+// jump. The rider is the v3 seated poses (228x431, rider alone): side
+// (cleaned — the 2 floating fragments of the broken rear leg erased),
+// front, back. Display width 44px (same as the old motorbike side
+// view), seat-aligned per rider view: side (3,0), down (-5,-1),
+// up (-5,0). Layer order (user rule): riding DOWN (front view) the
+// vehicle draws ON TOP of the rider; riding UP (back) and sideways the
+// rider draws on top. Both branches call setRideLayerOnTop; the
+// bicycle keeps its locked 40px + rider -2px fit with the v3 rider.
+var mbDims = pngDims('assets/urban/vehicles/mb_side_0.png');
+check('new motorbike vehicle exists, 1098x1079', !!mbDims && mbDims.w === 1098 && mbDims.h === 1079,
+  mbDims && mbDims.w + 'x' + mbDims.h);
+var rideSideDims = pngDims('assets/characters/player-v3/ride_side_clean.png');
+var rideFrontDims = pngDims('assets/characters/player-v3/ride_front.png');
+var rideBackDims = pngDims('assets/characters/player-v3/ride_back.png');
+check('v3 rider side pose (cleaned) exists, 228x431',
+  !!rideSideDims && rideSideDims.w === 228 && rideSideDims.h === 431,
+  rideSideDims && rideSideDims.w + 'x' + rideSideDims.h);
+check('v3 rider front pose exists, 228x431',
+  !!rideFrontDims && rideFrontDims.w === 228 && rideFrontDims.h === 431,
+  rideFrontDims && rideFrontDims.w + 'x' + rideFrontDims.h);
+check('v3 rider back pose exists, 228x431',
+  !!rideBackDims && rideBackDims.w === 228 && rideBackDims.h === 431,
+  rideBackDims && rideBackDims.w + 'x' + rideBackDims.h);
+check('mbSide0 + v3 rider poses in ASSET_FILES',
+  /mbSide0: 'assets\/urban\/vehicles\/mb_side_0\.png'/.test(mainSrc) &&
+  /player3_ride_side_clean: 'assets\/characters\/player-v3\/ride_side_clean\.png'/.test(mainSrc) &&
+  /player3_ride_front: 'assets\/characters\/player-v3\/ride_front\.png'/.test(mainSrc) &&
+  /player3_ride_back: 'assets\/characters\/player-v3\/ride_back\.png'/.test(mainSrc));
+check('misaligned second vehicle frame mb_side_1 is NOT wired anywhere',
+  mainSrc.indexOf('mb_side_1.png') < 0 && mainSrc.indexOf('mbSide1') < 0);
+var mbTexMap = {
+  mbSide0: { width: 1098, height: 1079 },
+  scooter_red_side: { width: 100, height: 50 },
+  scooter_red_up: { width: 60, height: 90 },
+  scooter_red_down: { width: 60, height: 90 },
+  motorbike: { width: 80, height: 120 },
+};
+var mbL = runRide('motorbike', mbTexMap, -1, 0);
+check('motorbike moving left: new side view, 44px wide, unflipped (faces left as drawn)',
+  mbL.texture === mbTexMap.mbSide0 && Math.abs(mbL.width - 44) < 0.01 && mbL.scale.x > 0,
+  'width=' + mbL.width.toFixed(1) + ' scale.x=' + mbL.scale.x.toFixed(3));
+check('motorbike side view height 43.24px (1079 * 44/1098), anchor centre (0.5, 0.5)',
+  Math.abs(mbL.height - 1079 * 44 / 1098) < 0.01 && mbL.anchor.x === 0.5 && mbL.anchor.y === 0.5,
+  'height=' + mbL.height.toFixed(2) + ' anchor=(' + mbL.anchor.x + ',' + mbL.anchor.y + ')');
+check('motorbike side view seat-aligned at (3, 0)',
+  mbL.position.x === 3 && mbL.position.y === 0, 'pos=(' + mbL.position.x + ',' + mbL.position.y + ')');
+var mbR = runRide('motorbike', mbTexMap, 1, 0);
+check('motorbike moving right: same side view, 44px wide, mirrored (faces right)',
+  mbR.texture === mbTexMap.mbSide0 && Math.abs(Math.abs(mbR.width) - 44) < 0.01 && mbR.scale.x < 0,
+  'width=' + mbR.width.toFixed(1) + ' scale.x=' + mbR.scale.x.toFixed(3));
+var mbD = runRide('motorbike', mbTexMap, 0, 1);
+check('motorbike moving down: side view (no front frame), 44px, unflipped, at (-5, -1)',
+  mbD.texture === mbTexMap.mbSide0 && Math.abs(mbD.width - 44) < 0.01 && mbD.scale.x > 0 &&
+  mbD.position.x === -5 && mbD.position.y === -1,
+  'width=' + mbD.width.toFixed(1) + ' pos=(' + mbD.position.x + ',' + mbD.position.y + ')');
+var mbU = runRide('motorbike', mbTexMap, 0, -1);
+check('motorbike moving up: side view (no back frame), 44px, unflipped, at (-5, 0)',
+  mbU.texture === mbTexMap.mbSide0 && Math.abs(mbU.width - 44) < 0.01 && mbU.scale.x > 0 &&
+  mbU.position.x === -5 && mbU.position.y === 0,
+  'width=' + mbU.width.toFixed(1) + ' pos=(' + mbU.position.x + ',' + mbU.position.y + ')');
+// Layer order: the stub records each setRideLayerOnTop call (true =
+// vehicle on top). Down (front view) -> on top; side/back -> rider on top.
+function lastLayerCall() { return layerCalls[layerCalls.length - 1]; }
+var n0 = layerCalls.length;
+runRide('motorbike', mbTexMap, 0, 1);
+check('layer: motorbike moving down -> vehicle ON TOP of rider (front view)',
+  layerCalls.length === n0 + 1 && lastLayerCall() === true, 'calls=' + layerCalls.slice(n0).join(','));
+n0 = layerCalls.length;
+runRide('motorbike', mbTexMap, 0, -1);
+check('layer: motorbike moving up -> rider on top (back view)',
+  layerCalls.length === n0 + 1 && lastLayerCall() === false, 'calls=' + layerCalls.slice(n0).join(','));
+n0 = layerCalls.length;
+runRide('motorbike', mbTexMap, -1, 0);
+check('layer: motorbike moving left -> rider on top (side view)',
+  layerCalls.length === n0 + 1 && lastLayerCall() === false, 'calls=' + layerCalls.slice(n0).join(','));
+n0 = layerCalls.length;
+runRide('bicycle', bikeTexMap, 0, 1);
+check('layer: bicycle moving down -> vehicle ON TOP of rider (front view)',
+  layerCalls.length === n0 + 1 && lastLayerCall() === true, 'calls=' + layerCalls.slice(n0).join(','));
+n0 = layerCalls.length;
+runRide('bicycle', bikeTexMap, -1, 0);
+check('layer: bicycle moving left -> rider on top (side view)',
+  layerCalls.length === n0 + 1 && lastLayerCall() === false, 'calls=' + layerCalls.slice(n0).join(','));
+// setRideLayerOnTop itself: run the REAL helper against a fake player
+// container (children [shadow, rideSpr, face, label]) and lock the
+// index moves — on top = just above face, back = just below face,
+// labels above never move.
+var layerFnBody = extractFnBody(mainSrc, 'function setRideLayerOnTop(onTop) {');
+check('setRideLayerOnTop body extracts for simulation', !!layerFnBody);
+(function () {
+  if (!layerFnBody) return;
+  // Rebuild with real fakes (the factory above binds the parameters).
+  var shadow = {}, ride = {}, face = {}, label = {};
+  var children = [shadow, ride, face, label];
+  var fakePlayer = {
+    getChildIndex: function (c) { return children.indexOf(c); },
+    setChildIndex: function (c, i) { children.splice(children.indexOf(c), 1); children.splice(i, 0, c); },
+  };
+  var setLayer2 = new Function('rideSpr', 'player', 'playerAnim',
+    'function setRideLayerOnTop(onTop) {' + layerFnBody + '}\nreturn setRideLayerOnTop;')(ride, fakePlayer, { face: face });
+  setLayer2(true);
+  check('setRideLayerOnTop(true): vehicle moves just above the face, label stays on top',
+    children.indexOf(ride) === children.indexOf(face) + 1 && children.indexOf(label) === 3,
+    'order=' + children.map(function (c) { return c === ride ? 'ride' : c === face ? 'face' : c === label ? 'label' : 'shadow'; }).join(','));
+  setLayer2(false);
+  check('setRideLayerOnTop(false): vehicle moves back below the face',
+    children.indexOf(ride) === children.indexOf(face) - 1 && children.indexOf(label) === 3,
+    'order=' + children.map(function (c) { return c === ride ? 'ride' : c === face ? 'face' : c === label ? 'label' : 'shadow'; }).join(','));
+  setLayer2(true);
+  setLayer2(true); // idempotent: already on top stays put
+  check('setRideLayerOnTop(true) twice is a no-op the second time',
+    children.indexOf(ride) === children.indexOf(face) + 1);
+})();
 
 // ---- summary ----------------------------------------------------------------
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
