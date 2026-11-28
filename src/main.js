@@ -3925,11 +3925,22 @@
         } else if (msg.phase === 'arrived') {
           removeAmbulanceSprite(msg.victimId);
           if (msg.victimId === mySessionId) {
+            // Unfaint fix (2026-11-28): onAccident dims the victim with
+            // vfx('faint') but the ambulance path never restored it — the
+            // faint-panel restore needs faintInfo, which the accident path
+            // never sets (isFainted stays false). Without this the sprite
+            // stayed grey/dim (alpha 0.7) after delivery until the player
+            // toggled VFX off (clearAll -> restoreDim).
+            vfx('unfaint', player);
             appendChatLog('', '', '🚑 Xe cứu thương đã đưa bạn về Bệnh viện. Bạn có thể đi lại rồi!', true);
             showBubble(playerState.x, playerState.y, 'Cảm ơn bác tài!', 3000);
           }
         } else if (msg.phase === 'cancelled') {
           removeAmbulanceSprite(msg.victimId);
+          // Same restore when the run is cancelled (doctor revive already
+          // unfaints via onRevived; this covers the other cancel paths).
+          // Skip while actually fainted — the faint flow owns the dim then.
+          if (msg.victimId === mySessionId && !playerState.isFainted) vfx('unfaint', player);
         }
       },
       // Phase C: accident reactions — nearby walkers pause (server-side),

@@ -243,6 +243,22 @@ ok('ambulance: bots ride too but with NO penalty', () => {
   has(CITY, /if \(!isBot\) \{\s*\n\s*player\.cash -= lost;/, 'penalty skipped for bots');
   has(CITY, /_resetBotWalker\(amb\.victimId, bot, victim\)/, 'bot resets at hospital');
 });
+ok('ambulance: arrival/cancel restores the faint dim (unfaint fix 2026-11-28)', () => {
+  // onAccident dims the local victim with vfx('faint') for EVERY accident,
+  // but the faint-panel restore needs faintInfo, which the accident path
+  // never sets (isFainted stays false) — so the ambulance delivery itself
+  // must unfaint, or the sprite stays grey/dim (alpha 0.7) after arrival
+  // until the player toggles VFX off (clearAll -> restoreDim).
+  const MAIN = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
+  const handlerAt = MAIN.indexOf('onAmbulance: function (msg)');
+  assert.ok(handlerAt >= 0, 'onAmbulance handler exists');
+  const handler = MAIN.slice(handlerAt, handlerAt + 2500);
+  const arrivedAt = handler.indexOf("msg.phase === 'arrived'");
+  const cancelledAt = handler.indexOf("msg.phase === 'cancelled'");
+  assert.ok(arrivedAt >= 0 && cancelledAt > arrivedAt, 'arrived/cancelled branches exist');
+  assert.ok(handler.slice(arrivedAt, cancelledAt).includes("vfx('unfaint', player)"), 'arrived must unfaint the local victim');
+  assert.ok(handler.slice(cancelledAt).includes("vfx('unfaint', player)"), 'cancelled must unfaint the local victim');
+});
 
 process.on('exit', () => {
   console.log(`\nbot12-check: ${pass} passed, ${fail} failed`);
