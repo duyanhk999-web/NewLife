@@ -1999,7 +1999,16 @@
       if (!tex) { rideSpr.visible = false; return; }
       if (rideSpr.texture !== tex) rideSpr.texture = tex;
       rideSpr.width = 56; rideSpr.height = 56 * tex.height / tex.width;
-      rideSpr.scale.x = 1;
+      // Flip: the texture faces RIGHT as drawn, while the rider's side
+      // view faces LEFT as drawn (face.scale.x +1 moving left, -1 moving
+      // right) — so the bike mirrors the rider. Keep the last flip while
+      // moving vertically. (Bug 2026-11-28: the old code reset scale.x to
+      // a bare 1 here after setting width — in PixiJS, sprite.width IS
+      // scale.x, so the bike rendered at its full 472px texture width as
+      // a ~500px streak instead of 56px. Same rule as the motorbike branch
+      // below: scale via Math.abs, never assign a bare 1.)
+      if (lastInput.dx < -0.1) rideSpr.scale.x = -Math.abs(rideSpr.scale.x);
+      else if (lastInput.dx > 0.1) rideSpr.scale.x = Math.abs(rideSpr.scale.x);
       rideSpr.visible = true;
       return;
     }

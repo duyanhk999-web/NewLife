@@ -238,6 +238,84 @@ R.CAR_COLORS.forEach(function (c) {
 check('fallback TEX.motorbike is a vertical bike image (tall, not wide)',
   !!motoDims && motoDims.h > motoDims.w, motoDims && motoDims.w + 'x' + motoDims.h);
 
+// ---- 6. ride sprite stays at its intended size (bug 2026-11-28) --------
+// The user reported the bicycle rendering as a giant ~500px streak while
+// riding. Root cause: syncRideSprite set rideSpr.width = 56 (in PixiJS
+// that sets scale.x = 56/tex.width) and then reset scale.x to a bare 1,
+// restoring the full 472px texture width while the height stayed at
+// 56*aspect (~43px). The motorbike branch never had this bug — it scales
+// via Math.abs. This section runs the REAL syncRideSprite code against a
+// PixiJS-faithful sprite stub and the real texture dimensions, and locks
+// the displayed size + flip for both vehicles.
+function fakeRideSprite(tex) {
+  var spr = { texture: tex, scale: { x: 1, y: 1 }, visible: false, position: { set: function () {} } };
+  Object.defineProperty(spr, 'width', {
+    get: function () { return this.texture.width * this.scale.x; },
+    set: function (v) { this.scale.x = v / this.texture.width; },
+  });
+  Object.defineProperty(spr, 'height', {
+    get: function () { return this.texture.height * this.scale.y; },
+    set: function (v) { this.scale.y = v / this.texture.height; },
+  });
+  return spr;
+}
+function extractFnBody(src, decl) {
+  var i = src.indexOf(decl);
+  if (i < 0) return null;
+  var j = src.indexOf('{', i);
+  var depth = 0;
+  for (var k = j; k < src.length; k++) {
+    if (src[k] === '{') depth++;
+    else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(j + 1, k); }
+  }
+  return null;
+}
+var rideFnBody = extractFnBody(mainSrc, 'function syncRideSprite() {');
+check('syncRideSprite body extracts for simulation', !!rideFnBody);
+var rideFn = rideFnBody ? new Function('currentRidingId', 'TEX', 'rideSpr', 'playerState', 'lastInput', rideFnBody) : null;
+function runRide(ridingId, texMap, dx, bikeType) {
+  var spr = fakeRideSprite({ width: 1, height: 1 });
+  if (!rideFn) return spr;
+  var ps = { bikeType: bikeType || 'scooter_red', rideDir: 'down' };
+  rideFn(function () { return ridingId; }, texMap, spr, ps, { dx: dx, dy: 0 });
+  return spr;
+}
+var realBikeTex = { width: bikeDims.w, height: bikeDims.h };
+var r0 = runRide('bicycle', { bicycle: realBikeTex }, 0);
+check('bicycle ride sprite displays 56px wide (not the 472px texture)',
+  Math.abs(Math.abs(r0.width) - 56) < 0.01, 'width=' + r0.width.toFixed(1));
+check('bicycle ride sprite height follows the texture aspect (~43px)',
+  Math.abs(r0.height - 56 * realBikeTex.height / realBikeTex.width) < 0.01, 'height=' + r0.height.toFixed(1));
+check('bicycle ride sprite scale.x is ~0.12, not reset to 1',
+  Math.abs(Math.abs(r0.scale.x) - 56 / realBikeTex.width) < 0.001, 'scale.x=' + r0.scale.x.toFixed(3));
+check('bicycle ride sprite is visible', r0.visible === true);
+var rL = runRide('bicycle', { bicycle: realBikeTex }, -1);
+check('bicycle flips when moving left (scale.x < 0, rider faces left)',
+  rL.scale.x < 0 && Math.abs(Math.abs(rL.width) - 56) < 0.01, 'scale.x=' + rL.scale.x.toFixed(3));
+var rR = runRide('bicycle', { bicycle: realBikeTex }, 1);
+check('bicycle unflipped when moving right (scale.x > 0, texture faces right)',
+  rR.scale.x > 0 && Math.abs(rR.width - 56) < 0.01, 'scale.x=' + rR.scale.x.toFixed(3));
+var motoTex = {
+  scooter_red_side: { width: 100, height: 50 },
+  scooter_red_up: { width: 60, height: 90 },
+  scooter_red_down: { width: 60, height: 90 },
+  motorbike: { width: 80, height: 120 },
+};
+var mR = runRide('motorbike', motoTex, 1);
+check('motorbike side view displays 44px wide, mirrored moving right',
+  Math.abs(Math.abs(mR.width) - 44) < 0.01 && mR.scale.x < 0,
+  'width=' + mR.width.toFixed(1) + ' scale.x=' + mR.scale.x.toFixed(2));
+var mL = runRide('motorbike', motoTex, -1);
+check('motorbike side view displays 44px wide, unflipped moving left',
+  Math.abs(mL.width - 44) < 0.01 && mL.scale.x > 0, 'width=' + mL.width.toFixed(1));
+var rF = runRide('', { bicycle: realBikeTex }, 0);
+check('ride sprite hidden on foot', rF.visible === false);
+// Source-level guard: the bug line must never come back.
+check('no bare rideSpr.scale.x reset to 1 anywhere in main.js',
+  mainSrc.indexOf('rideSpr.scale.x = 1;') < 0);
+check('bicycle branch flips from lastInput.dx (matches the rider)',
+  /if \(lastInput\.dx < -0\.1\) rideSpr\.scale\.x = -Math\.abs\(rideSpr\.scale\.x\);/.test(mainSrc));
+
 // ---- summary ----------------------------------------------------------------
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
