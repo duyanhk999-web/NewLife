@@ -286,7 +286,7 @@ async function run() {
     var w = +mTop[2], top = +mTop[1], right = +mRight[1];
     var h = 170; // title + 3 rows (generous upper bound)
     var rect = { x: W - right - w, y: top, w: w, h: h };
-    var col = { x: W - 14 - 48, y: 246, w: 48, h: 574 - 246 + 48 }; // button column
+    var col = { x: W - 14 - 36, y: 252, w: 36, h: 492 - 252 + 36 }; // button column (HUD COMPACTION: 36px buttons, gear 252 .. shop 456)
     var minimap = { x: W - 56 - 48, y: 56 - 48, w: 96, h: 96 };
     var overlap = function (a, b) {
       return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;

@@ -21,48 +21,45 @@
   @media (max-width: 800px) {
     #netStatus { top: 174px; left: 10px; transform: none; }
   }
-  /* --- round action buttons: ONE top-anchored column on the right ---
-     PHONE FIX (2026-11-25): the buttons were bottom-anchored (56px), so on
-     a short phone screen they rode up into the minimap (e.g. 700px viewport
-     -> VFX top 126, overlapping minimap y17-147). Now 48px, top-anchored,
-     8px gaps. HUD REWORK (2026-11-28): the permanent column is now gear
-     246, NGHỀ 358, CHAT 526; job-action 302, ATM 414 and SHOP 470 are
-     CONTEXTUAL (hidden until the player is near the spot — see
-     updateContextButtons in main.js). The old VFX/SFX buttons are gone;
-     their settings live in the gear popup. Column ends 574; the sprint
-     button top is H-124, i.e. 576 on a 700px screen — just clears. */
-  #chatBtn { position: fixed; right: 14px; top: 526px; z-index: 6; width: 48px; height: 48px;
+  /* --- round action buttons: ONE compact cluster in the top-right corner,
+     under the minimap/zoom cluster. HUD COMPACTION (2026-11-28): all six
+     are 36px now (was 48px), 4px gaps — gear 252, NGHỀ 292, CHAT 332
+     (permanent); job-action 376, ATM 416, SHOP 456 are CONTEXTUAL (hidden
+     until the player is near the spot — see updateContextButtons in
+     main.js). The old VFX/SFX buttons are gone; their settings live in the
+     gear popup. Cluster ends 492. */
+  #chatBtn { position: fixed; right: 14px; top: 332px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(41,128,185,0.9); color: #fff;
-    font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; }
+    font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; }
   #chatBtn:active { background: rgba(31,97,141,0.95); }
   /* --- ATM button (M2 bug fix: there was no ATM button on screen) --- */
-  #atmBtn { position: fixed; right: 14px; top: 414px; z-index: 6; width: 48px; height: 48px;
+  #atmBtn { position: fixed; right: 14px; top: 416px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(142,68,173,0.9); color: #fff;
-    font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+    font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #atmBtn:active { background: rgba(109,50,133,0.95); }
   /* --- SHOP button (M2) --- */
-  #shopBtn { position: fixed; right: 14px; top: 470px; z-index: 6; width: 48px; height: 48px;
+  #shopBtn { position: fixed; right: 14px; top: 456px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(39,174,96,0.9); color: #fff;
-    font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+    font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #shopBtn:active { background: rgba(30,132,73,0.95); }
   /* --- settings gear (HUD rework 2026-11-28): the single entry point for
      VFX / music / SFX settings — opens #settingsPopup. Top of the right
      column (246), where the old VFX button was. --- */
-  #gearBtn { position: fixed; right: 14px; top: 246px; z-index: 6; width: 48px; height: 48px;
+  #gearBtn { position: fixed; right: 14px; top: 252px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(52,73,94,0.9); color: #fff;
-    font-family: sans-serif; font-size: 22px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+    font-family: sans-serif; font-size: 18px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #gearBtn:active { background: rgba(44,62,80,0.95); }
   /* --- contextual job action (HUD rework): "Nhận" / "Giao" / "Đón khách" /
      "Trả khách" — shown only near the relevant spot (updateContextButtons).
      Same 48px round style, at the old SFX slot (302). Hidden by default. --- */
-  #jobActionBtn { position: fixed; right: 14px; top: 302px; z-index: 6; width: 48px; height: 48px;
+  #jobActionBtn { position: fixed; right: 14px; top: 376px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(39,174,96,0.9); color: #fff;
-    font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+    font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #jobActionBtn:active { background: rgba(30,132,73,0.95); }
   /* --- settings popup: 3 tick lines (Hiệu ứng / Nhạc nền / Âm thanh).
-     Left of the gear button (right:74px clears the 48px column + 12px gap),
-     top:246px aligned with the gear. --- */
-  #settingsPopup { position: fixed; right: 74px; top: 246px; z-index: 8; width: 210px;
+     Left of the gear button (right:62px clears the 36px column + 12px gap),
+     top:252px aligned with the gear. --- */
+  #settingsPopup { position: fixed; right: 62px; top: 252px; z-index: 8; width: 210px;
     background: rgba(10,18,28,0.94); border: 1px solid rgba(255,255,255,0.25); border-radius: 12px;
     color: #fff; font-family: sans-serif; padding: 10px 12px; display: none; box-sizing: border-box; }
   #settingsPopup.open { display: block; }
@@ -73,21 +70,23 @@
   .settingsRow { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 7px 2px; cursor: pointer; }
   .settingsRow input { width: 18px; height: 18px; accent-color: #27ae60; cursor: pointer; }
   .settingsRow input:disabled { cursor: default; opacity: 0.5; }
-  /* --- run/walk toggle (HUD rework): small pill right of the joystick,
-     thumb-reachable. 🏃 Chạy = run mode, 🚶 Đi bộ = walk mode. Hidden while
-     the ride button shows (same bottom band on a phone) / chat / panels
-     are open — see updateContextButtons. --- */
-  #runBtn { position: fixed; left: 136px; bottom: 62px; z-index: 6; padding: 9px 12px;
+  /* --- run/walk toggle (HUD rework): small pill ABOVE the joystick
+     (HUD COMPACTION 2026-11-28: was right of the joystick at left:136,
+     bottom:62 — now smaller, centred over the joystick base). 🏃 Chạy =
+     run mode, 🚶 Đi bộ = walk mode. Hidden while the ride button shows
+     (same bottom band on a phone) / chat / panels are open — see
+     updateContextButtons. --- */
+  #runBtn { position: fixed; left: 38px; bottom: 142px; z-index: 6; padding: 6px 10px;
     border-radius: 999px; border: 2px solid #fff; background: rgba(52,73,94,0.9); color: #fff;
-    font-family: sans-serif; font-size: 13px; font-weight: bold; cursor: pointer; white-space: nowrap; }
+    font-family: sans-serif; font-size: 12px; font-weight: bold; cursor: pointer; white-space: nowrap; }
   #runBtn:active { background: rgba(44,62,80,0.95); }
   #runBtn.running { background: rgba(230,126,34,0.95); }
   /* --- contextual buttons are hidden until the player is near the spot --- */
   #atmBtn, #shopBtn, #jobActionBtn { display: none; }
   /* --- JOB button (M3: Shipper / Bác sĩ / Tài xế) --- */
-  #jobBtn { position: fixed; right: 14px; top: 358px; z-index: 6; width: 48px; height: 48px;
+  #jobBtn { position: fixed; right: 14px; top: 292px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(211,84,0,0.9); color: #fff;
-    font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+    font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #jobBtn:active { background: rgba(160,64,0,0.95); }
   /* --- RIDE button (VEHICLES FIX 2026-11-25): contextual LÊN XE / XUỐNG XE.
      Hidden by default; main.js shows it only when the player is riding

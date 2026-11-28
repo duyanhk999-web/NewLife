@@ -863,6 +863,35 @@
     return c;
   }
 
+  // HUD COMPACTION (2026-11-28): job label above the head — the panel
+  // "Nghề:" line is gone, so the chosen job shows in the world instead.
+  // 9px non-bold, thinner/smaller than the 12px bold name label at (0,-32);
+  // sits above it at (0,-48). The speech bubble sits at (0,-66) with its
+  // box ending at -76, so the two never overlap. Hidden (not destroyed)
+  // when the character has no job, so picking a job later just re-shows it.
+  // The label is a child of the container (like the name label), never of
+  // `face` — so direction flips and the ambulance hide never affect it
+  // beyond the container itself.
+  function setJobLabel(container, jobKey) {
+    if (!container) return;
+    var ud = container.userData || (container.userData = {});
+    var label = JOB_LABELS[jobKey];
+    if (!label || !jobKey || jobKey === 'unemployed') {
+      if (ud.jobLabel) ud.jobLabel.visible = false;
+      return;
+    }
+    if (!ud.jobLabel) {
+      var t = text(label, 9, 0xffe082, false);
+      t.anchor.set(0.5, 0.5);
+      t.position.set(0, -48);
+      t.style.stroke = { color: 0x000000, width: 3 };
+      container.addChild(t);
+      ud.jobLabel = t;
+    }
+    ud.jobLabel.text = label;
+    ud.jobLabel.visible = true;
+  }
+
   function avatarTexFor(avatarKey) {
     var k = AVATAR_TEX[avatarKey] || 'hero';
     return TEX[k] || null;
@@ -2377,75 +2406,44 @@
     // các nút vòng tròn 1 chút"): name 15px, bar labels 13px, money/clock
     // 14px, panel 300px wide so "Tiền mặt: 50.000đ • Ngân hàng: 0đ" fits on
     // ONE line (with a fit-shrink fallback in updateHUD).
-    // BUG FIX (M2 browser test): desktop panel was 108px tall but the money
-    // line sits at y=122 (+~18px text height = bottom ~140), while the panel
-    // bottom was 10+108=118 — the money line overflowed onto the grass.
-    // Panel height must cover money bottom + padding: 122+18+12 = 152 abs,
-    // i.e. height 148 (bottom 158, money bottom ~140 < 158-8). Mobile (BIG)
-    // was already 158 (bottom 168, money bottom ~152) and is unchanged.
-    // PHONE FIX (2026-11-25, 390px play-test): the 300px mobile panel ran
-    // under the minimap (centre 308,82 r65 -> x243-373) and the money line
-    // collided with it. Mobile panel is now 236px wide (ends x246) and the
-    // minimap shrank to r48 at (W-56,56) -> x286-382: a 40px clear gap.
-    var panelW = HUD_BIG ? 236 : 300, panelH = HUD_BIG ? 158 : 148;
+    // HUD COMPACTION (2026-11-28): the panel is smaller — no avatar and no
+    // "Nghề:" line (the job now shows above the character's head in the
+    // world). Panel height covers the money line bottom + padding: mobile
+    // money at y112 (+~14px = 126) -> height 138 (bottom 148); desktop
+    // money at y108 (+~14px = 122) -> height 134 (bottom 144). Mobile
+    // panel stays 236px wide (ends x246) — the minimap at (W-56,56) r48
+    // (x286-382) keeps its 40px clear gap.
+    var panelW = HUD_BIG ? 236 : 300, panelH = HUD_BIG ? 138 : 134;
     var panel = new PIXI.Graphics();
     panel.roundRect(10, 10, panelW, panelH, 12).fill({ color: 0x000000, alpha: 0.55 });
     hud.addChild(panel);
-    // HUD avatar: hero crop in a circular mask (M0 drawn circle as fallback).
-    // NOTE: the circle is ONLY for this small HUD portrait — the in-world
-    // character is full-body (makeFullBody), never a badge.
-    if (TEX.hero) {
-      var avSpr = new PIXI.Sprite(TEX.hero);
-      var avR = HUD_BIG ? 22 : 22, avCx = HUD_BIG ? 40 : 38, avCy = HUD_BIG ? 40 : 38;
-      avSpr.anchor.set(0.5, 0.5);
-      avSpr.width = avR * 2; avSpr.height = avR * 2;
-      avSpr.position.set(avCx, avCy);
-      var avMask = new PIXI.Graphics();
-      avMask.circle(avCx, avCy, avR).fill(0xffffff);
-      hud.addChild(avMask);
-      hud.addChild(avSpr);
-      avSpr.mask = avMask;
-      var avRing = new PIXI.Graphics();
-      avRing.circle(avCx, avCy, avR).stroke({ width: 3, color: 0xffffff });
-      hud.addChild(avRing);
-    } else {
-      var avatar = new PIXI.Graphics();
-      avatar.circle(38, 38, 22).fill(0x2980b9);
-      avatar.circle(38, 38, 22).stroke({ width: 3, color: 0xffffff });
-      avatar.circle(38, 34, 8).fill(0xffd9b3);
-      avatar.roundRect(28, 42, 20, 12, 5).fill(0xffffff);
-      hud.addChild(avatar);
-    }
     var nameT = text(playerState.name, HUD_BIG ? 15 : 15, 0xffffff, true);
-    nameT.anchor.set(0, 0.5); nameT.position.set(HUD_BIG ? 70 : 68, HUD_BIG ? 26 : 26); hud.addChild(nameT);
+    nameT.anchor.set(0, 0.5); nameT.position.set(14, 22); hud.addChild(nameT);
     // PHONE FIX (2026-11-25): a long name ran under the centred netStatus
     // pill ("Offline — chơi đơn") and looked truncated. Cap the name width
-    // to the panel (mobile 166px, desktop 232px): shrink, then ellipsis.
-    var nameMaxW = HUD_BIG ? 166 : 232;
+    // to the panel (mobile 208px, desktop 272px): shrink, then ellipsis.
+    var nameMaxW = HUD_BIG ? 208 : 272;
     while (nameT.width > nameMaxW && nameT.style.fontSize > 12) {
       nameT.style.fontSize = nameT.style.fontSize - 1;
     }
     while (nameT.width > nameMaxW && nameT.text.length > 2) {
       nameT.text = nameT.text.slice(0, -2) + '…';
     }
-    var jobT = text('Nghề: Chưa có', HUD_BIG ? 12 : 12, 0xdddddd);
-    jobT.anchor.set(0, 0.5); jobT.position.set(HUD_BIG ? 70 : 68, HUD_BIG ? 46 : 46); hud.addChild(jobT);
-
     hudRefs.hpG = new PIXI.Graphics(); hud.addChild(hudRefs.hpG);
     hudRefs.hungerG = new PIXI.Graphics(); hud.addChild(hudRefs.hungerG);
     hudRefs.staminaG = new PIXI.Graphics(); hud.addChild(hudRefs.staminaG);
-    // bar geometry (shared with updateHUD): M2 bars 16px tall (was 20).
-    // PHONE FIX (2026-11-25): mobile bars 212 -> 160 so they end at x234,
-    // inside the 236px mobile panel.
+    // bar geometry (shared with updateHUD): HUD COMPACTION (2026-11-28)
+    // bars are thinner (10px, was 16 mobile / 14 desktop) and start higher
+    // now that the avatar + job line are gone.
     hudRefs.barGeom = HUD_BIG
-      ? { x: 74, w: 160, h: 16, ys: [68, 90, 112], labelX: 14, labelYs: [76, 98, 120], labelSize: 13 }
-      : { x: 52, w: 190, h: 14, ys: [61, 79, 97], labelX: 14, labelYs: [68, 86, 104], labelSize: 12 };
+      ? { x: 74, w: 160, h: 10, ys: [52, 70, 88], labelX: 14, labelYs: [57, 75, 93], labelSize: 12 }
+      : { x: 52, w: 190, h: 10, ys: [48, 66, 84], labelX: 14, labelYs: [53, 71, 89], labelSize: 12 };
     var bg = hudRefs.barGeom;
     barLabel('HP', bg.labelX, bg.labelYs[0], hud, bg.labelSize);
     barLabel('Đói', bg.labelX, bg.labelYs[1], hud, bg.labelSize);
     barLabel('Thể lực', bg.labelX, bg.labelYs[2], hud, bg.labelSize);
     hudRefs.moneyT = text('', HUD_BIG ? 14 : 14, 0xffe082, true);
-    hudRefs.moneyT.anchor.set(0, 0); hudRefs.moneyT.position.set(14, HUD_BIG ? 134 : 122); hud.addChild(hudRefs.moneyT);
+    hudRefs.moneyT.anchor.set(0, 0); hudRefs.moneyT.position.set(14, HUD_BIG ? 112 : 108); hud.addChild(hudRefs.moneyT);
     // VEHICLES FIX (2026-11-25): riding indicator — the old build showed
     // nothing while riding, so mounting "seemed to do nothing". Centred at
     // the bottom (position set in layoutHUD, text set in updateHUD); hidden
@@ -2494,9 +2492,9 @@
     hudRefs.orderT.anchor.set(HUD_BIG ? 0 : 0.5, 0);
     hudRefs.orderT.style.stroke = { color: 0x000000, width: 4 };
     hud.addChild(hudRefs.orderT);
-    // M3: keep the HUD job label in sync (buildHUD only set the initial text).
-    hudRefs.jobT = jobT;
-
+    // HUD COMPACTION (2026-11-28): the panel "Nghề:" line is gone — the job
+    // now shows above the character's head (setJobLabel, updated in
+    // updateHUD), so there is no panel job text to keep in sync.
     buildJoystick();
     buildZoomControls();
     layoutHUD();
@@ -2507,10 +2505,12 @@
     function mkZoomBtn(label) {
       var b = new PIXI.Container();
       var g = new PIXI.Graphics();
-      g.circle(0, 0, 20).fill({ color: 0x000000, alpha: 0.55 });
-      g.circle(0, 0, 20).stroke({ width: 2, color: 0xffffff });
+      // HUD COMPACTION (2026-11-28): smaller buttons (r14, was r20) so the
+      // pair fits snugly under the minimap, inside its width.
+      g.circle(0, 0, 14).fill({ color: 0x000000, alpha: 0.55 });
+      g.circle(0, 0, 14).stroke({ width: 2, color: 0xffffff });
       b.addChild(g);
-      var t = text(label, 22, 0xffffff, true);
+      var t = text(label, 16, 0xffffff, true);
       t.anchor.set(0.5, 0.5);
       b.addChild(t);
       b.eventMode = 'static';
@@ -2557,12 +2557,19 @@
   }
 
   function updateHUD() {
-    var bg = hudRefs.barGeom || { x: 52, w: 190, h: 14, ys: [61, 79, 97] };
+    var bg = hudRefs.barGeom || { x: 52, w: 190, h: 10, ys: [48, 66, 84] };
     drawBar(hudRefs.hpG, bg.x, bg.ys[0], bg.w, bg.h, playerState.hp, 0xe74c3c);
     drawBar(hudRefs.hungerG, bg.x, bg.ys[1], bg.w, bg.h, playerState.hunger, 0xe67e22);
     drawBar(hudRefs.staminaG, bg.x, bg.ys[2], bg.w, bg.h, playerState.stamina, 0x2ecc71);
-    // M3: job label follows the chosen job (Shipper / Bác sĩ / Tài xế).
-    setHudText(hudRefs.jobT, 'job', 'Nghề: ' + (JOB_LABELS[playerState.job] || 'Chưa có'));
+    // HUD COMPACTION (2026-11-28): the job shows above the character's head
+    // in the world now (setJobLabel) — the panel "Nghề:" line is gone.
+    // Cached like the other HUD texts: only touch the label when the job
+    // actually changed. Covers online (syncSelf) and offline (Jobs.setJob
+    // writes playerState.job directly) alike.
+    if (hudTextCache.jobLabel !== playerState.job) {
+      hudTextCache.jobLabel = playerState.job;
+      if (player) setJobLabel(player, playerState.job);
+    }
     // M3 (§6.2): active order — countdown + distance + reward.
     if (hudRefs.orderT) {
       var order = currentOrder();
@@ -2765,8 +2772,8 @@
     }
     if (hudRefs.clockT) hudRefs.clockT.position.set(HUD_BIG ? W - 56 : W - 82, HUD_BIG ? 112 : 152);
     // PHONE FIX (2026-11-25): the order line was at (W/2,36) — on a 390px
-    // phone that lands INSIDE the HUD panel, on top of the "Nghề:" line
-    // (x70-160, y40-52). Mobile order line now sits at the bottom-left
+    // phone that lands INSIDE the HUD panel, on top of the name line
+    // (x14-222, y14-30). Mobile order line now sits at the bottom-left
     // (14, H-200), above the riding indicator (H-148); centred it ran
     // into the right button column on a 700px-tall screen. Desktop keeps
     // (W/2,36) where the panel is far left of the centre.
@@ -2783,9 +2790,14 @@
     // and of the run toggle (ends H-62).
     if (hudRefs.fpsT) hudRefs.fpsT.position.set(W - 10, HUD_BIG ? H - 30 : H - 8);
     if (joyBase) joyBase.position.set(78, H - 84);
-    if (zoomOutBtn) zoomOutBtn.position.set(W - 122, 202);
-    if (zoomInBtn) zoomInBtn.position.set(W - 42, 202);
-    if (zoomLabel) zoomLabel.position.set(W - 82, 236);
+    // HUD COMPACTION (2026-11-28): zoom buttons sit snugly under the
+    // minimap, inside its width — centred on the minimap centre, below the
+    // clock (minimap bottom +46 clears the clock at +56..+72). Label sits
+    // one row below the buttons.
+    var mcx = HUD_BIG ? W - 56 : W - 82, mcy = HUD_BIG ? 56 : 82, mR = minimapR();
+    if (zoomOutBtn) zoomOutBtn.position.set(mcx - 24, mcy + mR + 46);
+    if (zoomInBtn) zoomInBtn.position.set(mcx + 24, mcy + mR + 46);
+    if (zoomLabel) zoomLabel.position.set(mcx, mcy + mR + 74);
     if (nightOverlay) {
       nightOverlay.clear();
       nightOverlay.rect(0, 0, W, H).fill(0x0a1a3a);
@@ -3336,8 +3348,13 @@
       isFainted: !!p.isFainted, lastBubbleText: '',
       wander: opts.wander || null, brain: opts.brain || null,
       nextProactiveAt: opts.nextProactiveAt || 0,
-      vehicleId: p.vehicleId || ''
+      vehicleId: p.vehicleId || '',
+      job: p.job || 'unemployed'
     };
+    // HUD COMPACTION: job label above the head for remote players whose job
+    // the sync carries (online — the server Player schema has `job`).
+    // Offline bots spawn without a job, so no label shows for them.
+    if (p.job) setJobLabel(container, p.job);
     // Player action frames (2026-11-28): remotes whose base texture is the
     // hero sprite share the local player's walk/run/ride animation; other
     // avatars keep their own full-body sprite (playerAnim stays null).
@@ -3858,6 +3875,13 @@
       entry.tx = p.x; entry.ty = p.y;
       entry.isFainted = !!p.isFainted;
       if (p.vehicleId !== undefined) entry.vehicleId = p.vehicleId || '';
+      // HUD COMPACTION: keep the remote job label in sync (online — the
+      // server Player schema carries `job`; a job change re-shows the label,
+      // 'unemployed' hides it).
+      if (p.job !== undefined && p.job !== entry.job) {
+        entry.job = p.job;
+        setJobLabel(entry.container, p.job);
+      }
       if (p.name && p.name !== entry.name) {
         entry.name = p.name;
         if (entry.label) entry.label.text = p.name;
