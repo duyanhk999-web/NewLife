@@ -44,19 +44,31 @@ check('ride indicator at H-148 (above the joystick top edge)',
   /rideT\.position\.set\(W \/ 2, H - 148\)/.test(mainSrc));
 
 // ---- DOM buttons: parse tops/sizes from index.html CSS ----------------------
+// HUD rework (2026-11-28): the permanent column is gear (246) + jobAction
+// (302, contextual) + NGHỀ (358) + ATM (414, contextual) + SHOP (470,
+// contextual) + CHAT (526). VFX/SFX buttons are GONE; the run toggle is a
+// pill next to the joystick (left:136, bottom:62), not a round button.
 var btnTops = {};
-['vfxBtn', 'sfxBtn', 'jobBtn', 'atmBtn', 'shopBtn', 'chatBtn'].forEach(function (id) {
+['gearBtn', 'jobActionBtn', 'jobBtn', 'atmBtn', 'shopBtn', 'chatBtn'].forEach(function (id) {
   var m = htmlSrc.match(new RegExp('#' + id + ' \\{[^}]*?top: (\\d+)px;[^}]*?width: (\\d+)px; height: (\\d+)px;'));
   if (m) btnTops[id] = { top: +m[1], w: +m[2], h: +m[3] };
 });
-var btnOrder = ['vfxBtn', 'sfxBtn', 'jobBtn', 'atmBtn', 'shopBtn', 'chatBtn'];
+var btnOrder = ['gearBtn', 'jobActionBtn', 'jobBtn', 'atmBtn', 'shopBtn', 'chatBtn'];
 var btnOk = btnOrder.every(function (id) { return btnTops[id] && btnTops[id].w === 48 && btnTops[id].h === 48; });
 check('six DOM round buttons are 48x48 top-anchored', btnOk,
   btnOrder.map(function (id) { return id + '@' + (btnTops[id] ? btnTops[id].top : '?'); }).join(', '));
-check('button column order VFX 246, SFX 302, NGHỀ 358, ATM 414, SHOP 470, CHAT 526',
-  btnTops.vfxBtn && btnTops.vfxBtn.top === 246 && btnTops.sfxBtn.top === 302 &&
+check('button column order GEAR 246, JOB-ACTION 302, NGHỀ 358, ATM 414, SHOP 470, CHAT 526',
+  btnTops.gearBtn && btnTops.gearBtn.top === 246 && btnTops.jobActionBtn.top === 302 &&
   btnTops.jobBtn.top === 358 && btnTops.atmBtn.top === 414 &&
   btnTops.shopBtn.top === 470 && btnTops.chatBtn.top === 526);
+check('VFX/SFX buttons are gone from the markup',
+  htmlSrc.indexOf('id="vfxBtn"') === -1 && htmlSrc.indexOf('id="sfxBtn"') === -1);
+check('contextual buttons hidden by default in CSS (ATM/SHOP/job-action)',
+  /#atmBtn, #shopBtn, #jobActionBtn \{ display: none; \}/.test(htmlSrc));
+check('run toggle pill: left 136px, bottom 62px (right of the joystick)',
+  /#runBtn \{ position: fixed; left: 136px; bottom: 62px;/.test(htmlSrc));
+check('settings popup anchored left of the gear column',
+  /#settingsPopup \{ position: fixed; right: 74px; top: 246px;/.test(htmlSrc));
 check('netStatus moves below the panel, left-aligned, on narrow screens',
   /@media \(max-width: 800px\) \{\s*#netStatus \{ top: 174px; left: 10px; transform: none; \}\s*\}/.test(htmlSrc));
 
@@ -79,10 +91,16 @@ function layoutAt(W, H) {
   els.push(rect('fps', W - 10 - 45, H - 30 - 12, 45, 12));
   // ride indicator: shortened text (~35 chars, 13px) ≈ 235px wide, 13 tall
   els.push(rect('rideT', W / 2 - 118, H - 148 - 7, 236, 14));
-  // joystick base r50 at (78,H-84); sprint r28 at (W-78,H-84) — real radii
-  // from buildJoystick (M2: base 100px dia, CHẠY 56px dia).
+  // joystick base r50 at (78,H-84) — real radius from buildJoystick (M2:
+  // base 100px dia). The old hold-to-sprint canvas button is GONE (HUD
+  // rework): sprint is the DOM #runBtn pill, left:136 bottom:62, ~100x36
+  // (13px bold + 9px/12px padding + 2px border, generous upper bound).
   els.push(rect('joystick', 78 - 50, H - 84 - 50, 100, 100));
-  els.push(rect('sprint', W - 78 - 28, H - 84 - 28, 56, 56));
+  els.push(rect('runBtn', 136, H - 62 - 36, 100, 36));
+  // ride button: bottom-centre pill, bottom 64, ~124x38 (14px bold +
+  // 10px/20px padding). It overlaps the run pill geometrically — that is
+  // why updateContextButtons() hides the run pill while it shows.
+  els.push(rect('rideBtn', (W - 124) / 2, H - 64 - 38, 124, 38));
   btnOrder.forEach(function (id) {
     var b = btnTops[id];
     els.push(rect(id, W - 14 - 48, b.top, 48, 48));
@@ -106,6 +124,11 @@ function layoutAt(W, H) {
     for (var j = i + 1; j < els.length; j++) {
       // skip panel-vs-contained pairs (containment, checked above)
       if (els[i].name === 'panel' || els[j].name === 'panel') continue;
+      // run pill vs ride button: same bottom band by design — the run pill
+      // is hidden while the ride button shows (updateContextButtons), so
+      // this pair is covered by the source-presence check below instead.
+      if ((els[i].name === 'runBtn' && els[j].name === 'rideBtn') ||
+          (els[i].name === 'rideBtn' && els[j].name === 'runBtn')) continue;
       if (overlap(els[i], els[j])) hits.push(els[i].name + ' x ' + els[j].name);
     }
   }
@@ -116,16 +139,23 @@ function layoutAt(W, H) {
   check('minimap clear of the panel @' + W + 'x' + H, !overlap(byName.minimap, byName.panel));
   check('netStatus pill clear of the player name @' + W + 'x' + H, !overlap(byName.netStatus, byName.name));
   check('hint line clear of the FPS counter @' + W + 'x' + H, !overlap(byName.hint, byName.fps));
-  check('VFX/SFX buttons clear of the minimap @' + W + 'x' + H,
-    !overlap(byName.vfxBtn, byName.minimap) && !overlap(byName.sfxBtn, byName.minimap));
-  check('ride indicator clear of joystick + sprint + FPS @' + W + 'x' + H,
-    !overlap(byName.rideT, byName.joystick) && !overlap(byName.rideT, byName.sprint) && !overlap(byName.rideT, byName.fps));
+  check('gear/jobAction buttons clear of the minimap @' + W + 'x' + H,
+    !overlap(byName.gearBtn, byName.minimap) && !overlap(byName.jobActionBtn, byName.minimap));
+  check('ride indicator clear of joystick + FPS @' + W + 'x' + H,
+    !overlap(byName.rideT, byName.joystick) && !overlap(byName.rideT, byName.fps));
+  check('run pill clear of joystick + hint + button column @' + W + 'x' + H,
+    !overlap(byName.runBtn, byName.joystick) && !overlap(byName.runBtn, byName.hint) &&
+    !overlap(byName.runBtn, byName.chatBtn));
+  check('ride button clear of joystick + hint @' + W + 'x' + H,
+    !overlap(byName.rideBtn, byName.joystick) && !overlap(byName.rideBtn, byName.hint));
+  check('run pill is hidden while the ride button shows (same bottom band)',
+    /var showRun = !blocked && !currentRidingId\(\) && !\(ride && ride\.style\.display === 'block'\)/.test(mainSrc));
   check('order line clear of the panel + zoom buttons @' + W + 'x' + H,
     !overlap(byName.orderT, byName.panel) && !overlap(byName.orderT, byName.zoomOut) && !overlap(byName.orderT, byName.zoomIn));
   check('netStatus pill clear of the zoom buttons @' + W + 'x' + H,
     !overlap(byName.netStatus, byName.zoomOut) && !overlap(byName.netStatus, byName.zoomIn));
-  check('button column clear of the sprint button @' + W + 'x' + H,
-    !overlap(byName.chatBtn, byName.sprint));
+  check('button column clear of the run pill @' + W + 'x' + H,
+    !overlap(byName.chatBtn, byName.runBtn));
 });
 
 // ---- clock day number (fix 2026-11-25: clock showed "08:56 • Ngày" with

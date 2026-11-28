@@ -456,7 +456,12 @@
   var lampGlows = [];
   var keys = {};
   var joy = { active: false, id: null, dx: 0, dy: 0 };
-  var sprintTouch = false;
+  // HUD rework (2026-11-28): run/walk TOGGLE (DOM #runBtn pill next to the
+  // joystick) replaces the old hold-to-sprint canvas button. Session-only
+  // (in-memory): a returning player starts walking, never sprinting into
+  // a stamina drain they did not ask for. Keyboard Shift still sprints
+  // alongside it — both feed the same wantSprint in readInput().
+  var runToggleOn = false;
   var started = false;
   var scale = 1;
   var longPressTimer = null, longPressPos = null;
@@ -2035,6 +2040,37 @@
     }
   }
 
+  // HUD rework (2026-11-28): contextual ATM / SHOP / job-action buttons
+  // + run toggle visibility. ATM/SHOP reuse the game's existing proximity
+  // gate (Economy.nearBank / nearShop: within SHOP_RANGE = 300px of the
+  // POI centre — the same rule that enables Gửi/Rút and Mua/Dùng). The job
+  // action comes from Jobs.contextAction(). All hidden while the chat or
+  // any econ panel is open, while fainted, or before start — same guards
+  // as updateRideButton. The run toggle is on-foot only, and hidden while
+  // the ride button shows (same bottom band on a phone) — mounting takes
+  // precedence there.
+  function updateContextButtons() {
+    var atm = document.getElementById('atmBtn');
+    var shop = document.getElementById('shopBtn');
+    var act = document.getElementById('jobActionBtn');
+    var run = document.getElementById('runBtn');
+    var blocked = !started || chatOpen || playerState.isFainted || !!document.querySelector('.econPanel.open');
+    var nearBank = !blocked && typeof Economy !== 'undefined' && Economy.nearBank ? Economy.nearBank() : false;
+    var nearShop = !blocked && typeof Economy !== 'undefined' && Economy.nearShop ? Economy.nearShop() : false;
+    if (atm) atm.style.display = nearBank ? 'block' : 'none';
+    if (shop) shop.style.display = nearShop ? 'block' : 'none';
+    var ja = (!blocked && typeof Jobs !== 'undefined' && Jobs.contextAction) ? Jobs.contextAction() : null;
+    if (act) {
+      if (ja) { act.textContent = ja.label; act.style.display = 'block'; }
+      else act.style.display = 'none';
+    }
+    if (run) {
+      var ride = document.getElementById('rideBtn');
+      var showRun = !blocked && !currentRidingId() && !(ride && ride.style.display === 'block');
+      run.style.display = showRun ? 'block' : 'none';
+    }
+  }
+
   function nearestTarget(wx, wy) {
     // TAP-TO-TALK (2026-11-25): range is 120px (NPC-talk range, §10.2) for
     // every path — tap, long-press and right-click alike.
@@ -2264,7 +2300,12 @@
       longPressPos = { x: w.x, y: w.y, sx: e.global.x, sy: e.global.y };
       longPressTimer = setTimeout(function () {
         var t2 = nearestTarget(longPressPos.x, longPressPos.y);
-        if (t2) openRadial(t2);
+        // Same vehicle rule as a tap: long-press on your parked vehicle
+        // mounts it directly instead of opening the radial.
+        if (t2 && t2.kind === 'vehicle') {
+          if (typeof Jobs !== 'undefined' && Jobs.mountNearest) Jobs.mountNearest();
+          sfx('click');
+        } else if (t2) openRadial(t2);
         longPressTimer = null;
       }, 500);
     }
@@ -2286,6 +2327,26 @@
     if (Date.now() - d.t >= 350) return false; // too slow — long-press path owns it
     if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) >= 14) return false; // dragged
     var t = nearestTarget(d.wx, d.wy);
+    // HUD rework (2026-11-28): tap the vehicle to mount/dismount — no
+    // radial. On foot, tapping your parked vehicle mounts it directly
+    // (the radial only ever offered "Lên xe" for vehicles). While riding,
+    // a tap within 30px of yourself is a tap on the vehicle under you ->
+    // get off. 30px is inside the collision gap: nothing else can sit
+    // closer than 32px (two r16 circles), so this never steals an
+    // NPC-talk tap.
+    if (currentRidingId()) {
+      var rdx = d.wx - playerState.x, rdy = d.wy - playerState.y;
+      if (rdx * rdx + rdy * rdy <= 30 * 30) {
+        if (typeof Jobs !== 'undefined' && Jobs.dismountCurrent) Jobs.dismountCurrent();
+        sfx('click');
+        return true;
+      }
+    }
+    if (t && t.kind === 'vehicle') {
+      if (typeof Jobs !== 'undefined' && Jobs.mountNearest) Jobs.mountNearest();
+      sfx('click');
+      return true;
+    }
     if (t) { openRadial(t); sfx('click'); }
     else if (radialMenu.visible) { closeRadial(); }
     return !!t;
@@ -2414,7 +2475,7 @@
     // bottom hint bar — M2: shortened on mobile + smaller font so it fits
     // 390px wide (the M1 hint overflowed the screen width).
     hudRefs.hintT = text(HUD_BIG
-      ? 'Joystick: di chuyển  •  CHẠY: chạy nhanh  •  Chạm NPC: nói chuyện'
+      ? 'Joystick: di chuyển  •  🏃 Chạy: chạy nhanh  •  Chạm NPC: nói chuyện'
       : 'WASD / Mũi tên: di chuyển  •  Shift: chạy nhanh  •  Chạm NPC: nói chuyện (chuột phải cũng được)', HUD_BIG ? 12 : 14, 0xffffff, false);
     hudRefs.hintT.anchor.set(0.5, 0.5);
     hudRefs.hintT.style.stroke = { color: 0x000000, width: 4 };
@@ -2652,8 +2713,11 @@
     minimapG.circle(playerState.x * s - R, playerState.y * s - R, 5.5).stroke({ width: 1.5, color: 0x2980b9 });
   }
 
-  // ---------- virtual joystick + sprint (Canvas) ----------
-  var joyBase, joyKnob, sprintBtn;
+  // ---------- virtual joystick (Canvas) ----------
+  // HUD rework (2026-11-28): the old hold-to-sprint canvas button (CHẠY,
+  // bottom-right) is gone — sprint is now the #runBtn DOM toggle next to
+  // the joystick (see runToggleOn / readInput).
+  var joyBase, joyKnob;
   function buildJoystick() {
     joyBase = new PIXI.Container();
     var baseG = new PIXI.Graphics();
@@ -2670,22 +2734,6 @@
     joyBase.on('pointerup', endJoy);
     joyBase.on('pointerupoutside', endJoy);
     hud.addChild(joyBase);
-
-    sprintBtn = new PIXI.Container();
-    var sg = new PIXI.Graphics();
-    // M2: CHẠY button 56px diameter (r=28, was 80px) — user asked smaller.
-    sg.circle(0, 0, 28).fill({ color: 0xe67e22, alpha: 0.85 });
-    sg.circle(0, 0, 28).stroke({ width: 3, color: 0xffffff });
-    sprintBtn.addChild(sg);
-    var st = text('CHẠY', 13, 0xffffff, true);
-    st.anchor.set(0.5, 0.5);
-    sprintBtn.addChild(st);
-    sprintBtn.eventMode = 'static';
-    sprintBtn.cursor = 'pointer';
-    sprintBtn.on('pointerdown', function () { sprintTouch = true; });
-    sprintBtn.on('pointerup', function () { sprintTouch = false; });
-    sprintBtn.on('pointerupoutside', function () { sprintTouch = false; });
-    hud.addChild(sprintBtn);
   }
   function updateJoy(e) {
     var cx = joyBase.x, cy = joyBase.y;
@@ -2725,18 +2773,16 @@
     if (hudRefs.orderT) hudRefs.orderT.position.set(HUD_BIG ? 14 : W / 2, HUD_BIG ? H - 200 : 36);
     if (hudRefs.hintT) hudRefs.hintT.position.set(W / 2, H - 18);
     // VEHICLES FIX (2026-11-25): riding indicator centred just above the
-    // joystick/sprint (joystick base r50 at (78,H-84) spans y H-134..H-34,
-    // sprint r28 spans y H-112..H-56 — the first draft at H-42 overlapped
-    // the joystick). At H-148 it clears both (7px above the joystick top)
-    // and the DOM ride button (bottom 64px, y H-108..H-64).
+    // joystick (base r50 at (78,H-84) spans y H-134..H-34). At H-148 it
+    // clears it (7px above the joystick top) and the DOM ride button
+    // (bottom 64px, y H-108..H-64).
     if (hudRefs.rideT) hudRefs.rideT.position.set(W / 2, H - 148);
     // PHONE FIX (2026-11-25): FPS was at (W-10,H-8) — same band as the
     // hint line (H-24..H-12), so "60 FPS" was half-covered by it. Mobile
     // FPS now sits at H-30 (occupies H-42..H-30), clear of the hint line
-    // and of the sprint button (ends H-44).
+    // and of the run toggle (ends H-62).
     if (hudRefs.fpsT) hudRefs.fpsT.position.set(W - 10, HUD_BIG ? H - 30 : H - 8);
     if (joyBase) joyBase.position.set(78, H - 84);
-    if (sprintBtn) sprintBtn.position.set(W - 78, H - 84);
     if (zoomOutBtn) zoomOutBtn.position.set(W - 122, 202);
     if (zoomInBtn) zoomInBtn.position.set(W - 42, 202);
     if (zoomLabel) zoomLabel.position.set(W - 82, 236);
@@ -2787,8 +2833,9 @@
     // M2: guide is word-wrapped to the screen width — the M1 guide lines
     // overflowed a 390px phone screen ("chữ không đúng trong khung").
     var guide = text(
-      'Joystick: di chuyển  •  Nút CHẠY: chạy nhanh\n' +
+      'Joystick: di chuyển  •  Nút 🏃/🚶 cạnh joystick: chạy / đi bộ\n' +
       'Chạm vào NPC / người chơi gần bạn: mở menu tròn ngay\n' +
+      'Chạm vào xe của bạn: lên / xuống xe\n' +
       'Bấm NGHỀ để chọn Shipper / Bác sĩ, nhận đơn ở Kho Hàng.\n' +
       'Tới Cửa Hàng mua bánh mì, tới Ngân Hàng gửi tiền.', 14, 0xdddddd);
     guide.anchor.set(0.5, 0.5);
@@ -2861,7 +2908,7 @@
     if (joy.active) { ix += joy.dx; iy += joy.dy; }
     var len = Math.hypot(ix, iy);
     if (len > 1) { ix /= len; iy /= len; }
-    return { dx: ix, dy: iy, len: len, wantSprint: !!(keys['ShiftLeft'] || keys['ShiftRight'] || sprintTouch) };
+    return { dx: ix, dy: iy, len: len, wantSprint: !!(keys['ShiftLeft'] || keys['ShiftRight'] || runToggleOn) };
   }
 
   // M4 (§8.1): speed of the ridden vehicle from the server-synced state
@@ -4734,36 +4781,105 @@
         offlineHospitalRevive('button');
       }
     });
-    // M3 skills revision (audio-gen): SFX mute toggle, persisted in
-    // localStorage via DTA_SFX. Label mirrors the CHS pattern (🔊/🔇).
+    // HUD rework (2026-11-28): the settings gear (⚙️) is the single entry
+    // point for the 3 toggles — Hiệu ứng (VFX, 'dta_vfx'), Nhạc nền (music,
+    // 'dta_music'), Âm thanh (SFX, 'dta_sfx'). Each checkbox toggles its
+    // setting immediately and persists it; the ticks reflect the saved
+    // settings whenever the window opens. VFX off runs the existing
+    // DTA_VFX.toggle() path (clearAll -> restoreDim); music on starts
+    // playback (the tap is a user gesture); music off stops it. A missing
+    // module disables its checkbox instead of breaking the window.
     (function () {
-      var b = document.getElementById('sfxBtn');
-      if (!b || typeof DTA_SFX === 'undefined') return;
+      var b = document.getElementById('gearBtn');
+      var popup = document.getElementById('settingsPopup');
+      if (!b || !popup) return;
+      var vfxChk = document.getElementById('vfxChk');
+      var musicChk = document.getElementById('musicChk');
+      var sfxChk = document.getElementById('sfxChk');
+      var closeBtn = document.getElementById('settingsClose');
+      var syncPopup = function () {
+        if (vfxChk) {
+          vfxChk.disabled = (typeof DTA_VFX === 'undefined');
+          vfxChk.checked = (typeof DTA_VFX !== 'undefined') && DTA_VFX.enabled;
+        }
+        if (musicChk) {
+          musicChk.disabled = (typeof DTA_MUSIC === 'undefined');
+          musicChk.checked = (typeof DTA_MUSIC !== 'undefined') && DTA_MUSIC.enabled;
+        }
+        if (sfxChk) {
+          sfxChk.disabled = (typeof DTA_SFX === 'undefined');
+          sfxChk.checked = (typeof DTA_SFX !== 'undefined') && DTA_SFX.enabled;
+        }
+      };
+      var isOpen = function () { return popup.classList.contains('open'); };
+      var openPopup = function () { syncPopup(); popup.classList.add('open'); };
+      var closePopup = function () { popup.classList.remove('open'); };
+      b.addEventListener('click', function () {
+        if (isOpen()) closePopup();
+        else { openPopup(); if (typeof DTA_SFX !== 'undefined' && DTA_SFX.enabled) sfx('click'); }
+      });
+      if (closeBtn) closeBtn.addEventListener('click', function () { closePopup(); sfx('click'); });
+      if (vfxChk) vfxChk.addEventListener('change', function () {
+        if (typeof DTA_VFX === 'undefined') return;
+        if (vfxChk.checked !== DTA_VFX.enabled) DTA_VFX.toggle();
+        if (vfxChk.checked) sfx('click');
+      });
+      if (musicChk) musicChk.addEventListener('change', function () {
+        if (typeof DTA_MUSIC === 'undefined') return;
+        DTA_MUSIC.setEnabled(musicChk.checked);
+        if (musicChk.checked) sfx('click');
+      });
+      if (sfxChk) sfxChk.addEventListener('change', function () {
+        if (typeof DTA_SFX === 'undefined') return;
+        if (sfxChk.checked !== DTA_SFX.enabled) DTA_SFX.toggle();
+        if (sfxChk.checked) sfx('click');
+      });
+      // Tap outside the popup (or the gear button) closes it; the tap
+      // still reaches the game — no preventDefault here.
+      document.addEventListener('pointerdown', function (e) {
+        if (!isOpen()) return;
+        var t = e.target;
+        if (popup.contains(t) || t === b) return;
+        closePopup();
+      });
+      // Esc closes the settings window first (the chat Esc handler runs separately).
+      window.addEventListener('keydown', function (e) {
+        if (e.code === 'Escape' && isOpen()) { e.preventDefault(); closePopup(); }
+      });
+    })();
+    // HUD rework (2026-11-28): run/walk toggle — the #runBtn pill next to
+    // the joystick. Tap once = run mode, tap again = walk mode. Same run
+    // state as Shift (readInput: wantSprint = Shift || runToggleOn), so
+    // speed (300 vs 180), stamina drain and the run animation are exactly
+    // the current sprint's. Session-only, see runToggleOn.
+    (function () {
+      var b = document.getElementById('runBtn');
+      if (!b) return;
       var sync = function () {
-        b.textContent = DTA_SFX.enabled ? '🔊' : '🔇';
-        b.classList.toggle('off', !DTA_SFX.enabled);
+        b.textContent = runToggleOn ? '🏃 Chạy' : '🚶 Đi bộ';
+        b.classList.toggle('running', runToggleOn);
       };
       b.addEventListener('click', function () {
-        var on = DTA_SFX.toggle();
+        runToggleOn = !runToggleOn;
         sync();
-        if (on) sfx('click');
+        sfx('click');
       });
       sync();
     })();
-    // Rename+VFX: VFX toggle, same pattern as the SFX toggle above.
-    // Persisted in localStorage via DTA_VFX ('dta_vfx').
+    // HUD rework (2026-11-28): contextual job action button — runs the
+    // action Jobs.contextAction() describes (Nhận / Giao / Đón khách /
+    // Trả khách). The panel buttons remain as the in-panel fallback; both
+    // call the same Jobs actions, so there is one flow, two entry points.
     (function () {
-      var b = document.getElementById('vfxBtn');
-      if (!b || typeof DTA_VFX === 'undefined') return;
-      var sync = function () {
-        b.textContent = DTA_VFX.enabled ? '✨' : '✖';
-        b.classList.toggle('off', !DTA_VFX.enabled);
-      };
+      var b = document.getElementById('jobActionBtn');
+      if (!b) return;
       b.addEventListener('click', function () {
-        DTA_VFX.toggle();
-        sync();
+        if (typeof Jobs === 'undefined' || !Jobs.contextAction || !Jobs.doContextAction) return;
+        var ja = Jobs.contextAction();
+        if (!ja) return;
+        sfx('click');
+        Jobs.doContextAction(ja.kind);
       });
-      sync();
     })();
     // VEHICLES FIX (2026-11-25): contextual LÊN XE / XUỐNG XE button —
     // same mount/dismount path as the E key (Jobs handles online + offline).
@@ -4893,6 +5009,7 @@
         syncParkedVehicles(); // VEHICLES FIX: draw owned parked bikes at their spots
         syncRideSprite(); // VEHICLES FIX: bike sprite under the player while riding
         updateRideButton(); // VEHICLES FIX: contextual LÊN XE / XUỐNG XE button
+        updateContextButtons(); // HUD rework: contextual ATM/SHOP/job-action + run toggle
         moveTick(dt);
         // M3: offline Shipper countdown/expiry, delivery arrow, faint panel.
         if (typeof Jobs !== 'undefined' && Jobs.tick) Jobs.tick(dt);

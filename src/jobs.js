@@ -175,6 +175,69 @@
     return { ok: true, reward: order.reward };
   }
 
+  // Shared accept/complete actions (HUD rework 2026-11-28): the job panel
+  // buttons AND the contextual HUD button call these — one flow, two
+  // entry points. Callers play the click sound themselves.
+  function acceptOrder() {
+    if (isOnline()) { if (ctx.sendShipper) ctx.sendShipper('accept'); return; }
+    var res = localAccept();
+    if (!res.ok && ctx.sys) ctx.sys(jobErrText(res));
+  }
+  function completeOrder() {
+    if (isOnline()) {
+      var order = getOrder();
+      if (ctx.sendShipper) ctx.sendShipper('complete', order ? { orderId: order.id } : null);
+      return;
+    }
+    var res = localComplete();
+    if (!res.ok && ctx.sys) ctx.sys(jobErrText(res));
+  }
+
+  // Contextual job action (HUD rework 2026-11-28): what the floating
+  // action button should do right now, or null to hide it. Same ranges
+  // as the panel buttons' enabled logic in render() — SHIPPER_RANGE to
+  // accept at a source, DELIVER_RANGE to deliver, PICKUP_RANGE to pick a
+  // taxi customer up, DROPOFF_RANGE to drop them off.
+  function contextAction() {
+    var st = state();
+    if (!st || st.isFainted) return null;
+    if (st.job === 'shipper') {
+      var order = getOrder();
+      if (!order) {
+        var nearSrc = M3 && M3.nearestShipperSource ? M3.nearestShipperSource(st.x, st.y) : null;
+        if (nearSrc && nearSrc.distance <= M3.SHIPPER_RANGE) return { label: 'Nhận', kind: 'accept' };
+        return null;
+      }
+      if (dist(st.x, st.y, order.targetX, order.targetY) <= M3.DELIVER_RANGE) return { label: 'Giao', kind: 'complete' };
+      return null;
+    }
+    if (st.job === 'taxi_driver') {
+      // Online: a driver invite turns the button into "Lên xe" (accept).
+      if (isOnline() && onlineTaxi.invitedBy) return { label: 'Lên xe', kind: 'taxiPickup' };
+      var ride = getTaxiRide();
+      if (!ride) {
+        if (ridingVehicleId() !== 'motorbike') return null;
+        var list = taxiCustomers();
+        var near = null, nearD = 1e9;
+        list.forEach(function (c) {
+          var d = dist(st.x, st.y, c.x, c.y);
+          if (d < nearD) { nearD = d; near = c; }
+        });
+        if (near && nearD <= M3.PICKUP_RANGE) return { label: 'Đón khách', kind: 'taxiPickup' };
+        return null;
+      }
+      if (dist(st.x, st.y, ride.destX, ride.destY) <= M3.DROPOFF_RANGE) return { label: 'Trả khách', kind: 'taxiDropoff' };
+      return null;
+    }
+    return null;
+  }
+  function doContextAction(kind) {
+    if (kind === 'accept') acceptOrder();
+    else if (kind === 'complete') completeOrder();
+    else if (kind === 'taxiPickup') pickupTaxiCustomer();
+    else if (kind === 'taxiDropoff') dropoffTaxi();
+  }
+
   function localCancel() {
     if (!localOrder) return { ok: false, error: 'NO_ORDER' };
     var id = localOrder.id;
@@ -675,21 +738,11 @@
     });
     if (acceptBtn) acceptBtn.addEventListener('click', function () {
       sfx('click');
-      var res;
-      if (isOnline()) { if (ctx.sendShipper) ctx.sendShipper('accept'); return; }
-      res = localAccept();
-      if (!res.ok && ctx.sys) ctx.sys(jobErrText(res));
+      acceptOrder();
     });
     if (completeBtn) completeBtn.addEventListener('click', function () {
       sfx('click');
-      var res;
-      if (isOnline()) {
-        var order = getOrder();
-        if (ctx.sendShipper) ctx.sendShipper('complete', order ? { orderId: order.id } : null);
-        return;
-      }
-      res = localComplete();
-      if (!res.ok && ctx.sys) ctx.sys(jobErrText(res));
+      completeOrder();
     });
     if (cancelBtn) cancelBtn.addEventListener('click', function () {
       sfx('click');
@@ -705,6 +758,10 @@
       init: init, tick: tick, render: render, getOrder: getOrder,
       onLocalFaint: onLocalFaint, openPanel: openPanel,
       jobErrText: jobErrText,
+      // HUD rework (2026-11-28): contextual job action + shared flows.
+      contextAction: contextAction, doContextAction: doContextAction,
+      acceptOrder: acceptOrder, completeOrder: completeOrder,
+      pickupTaxiCustomer: pickupTaxiCustomer, dropoffTaxi: dropoffTaxi,
       // M4
       getTaxiCustomers: taxiCustomers, getTaxiRide: getTaxiRide,
       setOnlineTaxi: setOnlineTaxi, getOnlineTaxiCustomers: getOnlineTaxiCustomers,
@@ -714,6 +771,13 @@
     };
   }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { init: init, tick: tick, getOrder: getOrder };
+    module.exports = {
+      init: init, tick: tick, getOrder: getOrder,
+      contextAction: contextAction, doContextAction: doContextAction,
+      acceptOrder: acceptOrder, completeOrder: completeOrder,
+      pickupTaxiCustomer: pickupTaxiCustomer, dropoffTaxi: dropoffTaxi,
+      toggleTaxiMode: toggleTaxiMode, getTaxiRide: getTaxiRide,
+      getTaxiCustomers: taxiCustomers,
+    };
   }
 })();

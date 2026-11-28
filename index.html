@@ -25,10 +25,12 @@
      PHONE FIX (2026-11-25): the buttons were bottom-anchored (56px), so on
      a short phone screen they rode up into the minimap (e.g. 700px viewport
      -> VFX top 126, overlapping minimap y17-147). Now 48px, top-anchored,
-     8px gaps: VFX 246, SFX 302, NGHỀ 358, ATM 414, SHOP 470, CHAT 526
-     (column ends 574; the sprint button top is H-124, i.e. 576 on a 700px
-     screen — just clears). Caveat: screens shorter than ~700px may see the
-     CHAT button touch the sprint button; phones in portrait are taller. */
+     8px gaps. HUD REWORK (2026-11-28): the permanent column is now gear
+     246, NGHỀ 358, CHAT 526; job-action 302, ATM 414 and SHOP 470 are
+     CONTEXTUAL (hidden until the player is near the spot — see
+     updateContextButtons in main.js). The old VFX/SFX buttons are gone;
+     their settings live in the gear popup. Column ends 574; the sprint
+     button top is H-124, i.e. 576 on a 700px screen — just clears. */
   #chatBtn { position: fixed; right: 14px; top: 526px; z-index: 6; width: 48px; height: 48px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(41,128,185,0.9); color: #fff;
     font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; }
@@ -43,18 +45,45 @@
     border-radius: 50%; border: 2px solid #fff; background: rgba(39,174,96,0.9); color: #fff;
     font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #shopBtn:active { background: rgba(30,132,73,0.95); }
-  /* --- SFX toggle (M3 skills revision, audio-gen: always a mute button) --- */
-  #sfxBtn { position: fixed; right: 14px; top: 302px; z-index: 6; width: 48px; height: 48px;
+  /* --- settings gear (HUD rework 2026-11-28): the single entry point for
+     VFX / music / SFX settings — opens #settingsPopup. Top of the right
+     column (246), where the old VFX button was. --- */
+  #gearBtn { position: fixed; right: 14px; top: 246px; z-index: 6; width: 48px; height: 48px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(52,73,94,0.9); color: #fff;
+    font-family: sans-serif; font-size: 22px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+  #gearBtn:active { background: rgba(44,62,80,0.95); }
+  /* --- contextual job action (HUD rework): "Nhận" / "Giao" / "Đón khách" /
+     "Trả khách" — shown only near the relevant spot (updateContextButtons).
+     Same 48px round style, at the old SFX slot (302). Hidden by default. --- */
+  #jobActionBtn { position: fixed; right: 14px; top: 302px; z-index: 6; width: 48px; height: 48px;
+    border-radius: 50%; border: 2px solid #fff; background: rgba(39,174,96,0.9); color: #fff;
     font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
-  #sfxBtn:active { background: rgba(44,62,80,0.95); }
-  #sfxBtn.off { opacity: 0.55; }
-  /* --- VFX toggle (rename+VFX: same pattern as the SFX toggle) --- */
-  #vfxBtn { position: fixed; right: 14px; top: 246px; z-index: 6; width: 48px; height: 48px;
-    border-radius: 50%; border: 2px solid #fff; background: rgba(41,128,185,0.9); color: #fff;
-    font-family: sans-serif; font-size: 11px; font-weight: bold; cursor: pointer; pointer-events: auto; }
-  #vfxBtn:active { background: rgba(31,97,141,0.95); }
-  #vfxBtn.off { opacity: 0.55; }
+  #jobActionBtn:active { background: rgba(30,132,73,0.95); }
+  /* --- settings popup: 3 tick lines (Hiệu ứng / Nhạc nền / Âm thanh).
+     Left of the gear button (right:74px clears the 48px column + 12px gap),
+     top:246px aligned with the gear. --- */
+  #settingsPopup { position: fixed; right: 74px; top: 246px; z-index: 8; width: 210px;
+    background: rgba(10,18,28,0.94); border: 1px solid rgba(255,255,255,0.25); border-radius: 12px;
+    color: #fff; font-family: sans-serif; padding: 10px 12px; display: none; box-sizing: border-box; }
+  #settingsPopup.open { display: block; }
+  #settingsPopup .settingsTitle { display: flex; justify-content: space-between; align-items: center;
+    font-size: 14px; font-weight: bold; margin-bottom: 4px; }
+  #settingsClose { background: transparent; border: none; color: #fff;
+    font-size: 15px; cursor: pointer; padding: 0 4px; }
+  .settingsRow { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 7px 2px; cursor: pointer; }
+  .settingsRow input { width: 18px; height: 18px; accent-color: #27ae60; cursor: pointer; }
+  .settingsRow input:disabled { cursor: default; opacity: 0.5; }
+  /* --- run/walk toggle (HUD rework): small pill right of the joystick,
+     thumb-reachable. 🏃 Chạy = run mode, 🚶 Đi bộ = walk mode. Hidden while
+     the ride button shows (same bottom band on a phone) / chat / panels
+     are open — see updateContextButtons. --- */
+  #runBtn { position: fixed; left: 136px; bottom: 62px; z-index: 6; padding: 9px 12px;
+    border-radius: 999px; border: 2px solid #fff; background: rgba(52,73,94,0.9); color: #fff;
+    font-family: sans-serif; font-size: 13px; font-weight: bold; cursor: pointer; white-space: nowrap; }
+  #runBtn:active { background: rgba(44,62,80,0.95); }
+  #runBtn.running { background: rgba(230,126,34,0.95); }
+  /* --- contextual buttons are hidden until the player is near the spot --- */
+  #atmBtn, #shopBtn, #jobActionBtn { display: none; }
   /* --- JOB button (M3: Shipper / Bác sĩ / Tài xế) --- */
   #jobBtn { position: fixed; right: 14px; top: 358px; z-index: 6; width: 48px; height: 48px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(211,84,0,0.9); color: #fff;
@@ -244,9 +273,16 @@
 <button id="shopBtn" type="button">SHOP</button>
 <button id="atmBtn" type="button">ATM</button>
 <button id="jobBtn" type="button">NGHỀ</button>
-<button id="sfxBtn" type="button">🔊</button>
-<button id="vfxBtn" type="button">✨</button>
+<button id="jobActionBtn" type="button">Nhận</button>
+<button id="gearBtn" type="button">⚙️</button>
+<div id="settingsPopup">
+  <div class="settingsTitle"><span>Cài đặt</span><button type="button" id="settingsClose">✕</button></div>
+  <label class="settingsRow"><input type="checkbox" id="vfxChk"> Hiệu ứng</label>
+  <label class="settingsRow"><input type="checkbox" id="musicChk"> Nhạc nền</label>
+  <label class="settingsRow"><input type="checkbox" id="sfxChk"> Âm thanh</label>
+</div>
 <button id="rideBtn" type="button">LÊN XE</button>
+<button id="runBtn" type="button">🚶 Đi bộ</button>
 <div id="testPanel">
   <button id="testToggle" type="button">🧪 TEST ▸</button>
   <div id="testBody">
@@ -370,6 +406,7 @@
 <script src="src/economy.js"></script>
 <script src="src/jobs.js"></script>
 <script src="src/sfx.js"></script>
+<script src="src/music.js"></script>
 <script src="src/vfx.js"></script>
 <script src="src/roadrender.js"></script>
 <script src="src/main.js"></script>
