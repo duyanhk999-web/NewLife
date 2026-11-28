@@ -61,7 +61,7 @@ async function main() {
   // M3 message collectors.
   const jobResultsA = [], jobResultsB = [], npcTalksA = [], revivedMsgs = [], faintAlerts = [];
   // M4 message collectors.
-  const vehicleResultsA = [], taxiResultsA = [], motelResultsA = [], econResultsA = [], faintedMsgs = [];
+  const vehicleResultsA = [], taxiResultsA = [], motelResultsA = [], econResultsA = [], econResultsB = [], faintedMsgs = [];
   // Traffic accident collector (2026-11-28).
   const accidentMsgs = [];
   // Bot 1+2 ambulance collector (picked_up / arrived / cancelled / done).
@@ -237,6 +237,7 @@ async function main() {
     roomA.onMessage('faint_alert', (m) => faintAlerts.push(m));
     roomA.onMessage('interact_error', () => {});
     roomA.onMessage('econ_result', (m) => econResultsA.push(m));
+    roomB.onMessage('econ_result', (m) => econResultsB.push(m)); // TEST MAILBOX giftcode
     roomA.onMessage('vehicle_result', (m) => vehicleResultsA.push(m));
     roomA.onMessage('taxi_result', (m) => taxiResultsA.push(m));
     roomA.onMessage('motel_result', (m) => motelResultsA.push(m));
@@ -588,6 +589,58 @@ async function main() {
     const grant2Ok = await waitForMsg(econResultsA,
       (m) => m.type === 'starter_grant' && !m.ok && m.error === 'ALREADY_GRANTED');
     check('M4 second starter grant -> ALREADY_GRANTED', grant2Ok);
+
+    // 11b. TEST MAILBOX giftcode (2026-11-29): correct code (any case)
+    // grants +2.000.000đ; wrong / empty code grants nothing (WRONG_CODE).
+    // Rate limit is 5 econ msgs/min/player: roomB sends the 3 correct
+    // variants, roomA (2 starter grants already) the 2 rejects — both
+    // stay under the limit.
+    const pB0 = statePlayer(roomA, roomB.sessionId);
+    const cashB0 = pB0 ? pB0.cash : 0;
+    econResultsB.length = 0;
+    roomB.send('mailbox_code', { code: 'giftcode2tr', request_id: 'mb-1-' + Date.now() });
+    const mb1Ok = await waitForMsg(econResultsB,
+      (m) => m.type === 'mailbox_code' && m.ok);
+    const mb1Msg = econResultsB.find((m) => m.type === 'mailbox_code' && m.ok);
+    check('mailbox giftcode (lowercase) grants +2000000',
+      mb1Ok && mb1Msg && mb1Msg.cash === cashB0 + 2000000,
+      mb1Msg ? `cash ${cashB0} -> ${mb1Msg.cash}` : 'no grant');
+    econResultsB.length = 0;
+    roomB.send('mailbox_code', { code: 'GIFTCODE2TR', request_id: 'mb-2-' + Date.now() });
+    const mb2Ok = await waitForMsg(econResultsB,
+      (m) => m.type === 'mailbox_code' && m.ok);
+    const mb2Msg = econResultsB.find((m) => m.type === 'mailbox_code' && m.ok);
+    check('mailbox giftcode (UPPERCASE) grants +2000000 (case-insensitive)',
+      mb2Ok && mb2Msg && mb2Msg.cash === cashB0 + 4000000,
+      mb2Msg ? `cash -> ${mb2Msg.cash}` : 'no grant');
+    econResultsB.length = 0;
+    roomB.send('mailbox_code', { code: 'GiftCode2Tr', request_id: 'mb-3-' + Date.now() });
+    const mb3Ok = await waitForMsg(econResultsB,
+      (m) => m.type === 'mailbox_code' && m.ok);
+    const mb3Msg = econResultsB.find((m) => m.type === 'mailbox_code' && m.ok);
+    check('mailbox giftcode (MixedCase) grants +2000000 (case-insensitive)',
+      mb3Ok && mb3Msg && mb3Msg.cash === cashB0 + 6000000,
+      mb3Msg ? `cash -> ${mb3Msg.cash}` : 'no grant');
+    const pAmail0 = statePlayer(roomB, roomA.sessionId);
+    const cashA0 = pAmail0 ? pAmail0.cash : 0;
+    econResultsA.length = 0;
+    roomA.send('mailbox_code', { code: 'sai-mat-ma', request_id: 'mb-4-' + Date.now() });
+    const mbWrongOk = await waitForMsg(econResultsA,
+      (m) => m.type === 'mailbox_code' && !m.ok && m.error === 'WRONG_CODE');
+    await sleep(300); // let the state sync land before reading cash
+    const cashAAfterWrong = (statePlayer(roomB, roomA.sessionId) || {}).cash;
+    check('mailbox wrong code -> WRONG_CODE, grants nothing',
+      mbWrongOk && cashAAfterWrong === cashA0,
+      `cash ${cashA0} -> ${cashAAfterWrong}`);
+    econResultsA.length = 0;
+    roomA.send('mailbox_code', { code: '', request_id: 'mb-5-' + Date.now() });
+    const mbEmptyOk = await waitForMsg(econResultsA,
+      (m) => m.type === 'mailbox_code' && !m.ok && m.error === 'WRONG_CODE');
+    await sleep(300);
+    const cashAAfterEmpty = (statePlayer(roomB, roomA.sessionId) || {}).cash;
+    check('mailbox empty code -> WRONG_CODE, grants nothing',
+      mbEmptyOk && cashAAfterEmpty === cashA0,
+      `cash ${cashA0} -> ${cashAAfterEmpty}`);
 
     // 12. Vehicles: buy bicycle (250.000đ) at the Showroom, mount it,
     // Shipper accept uses bicycle speed (234) + pay x1.30 (LOCKED).

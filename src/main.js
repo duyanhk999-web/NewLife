@@ -78,6 +78,14 @@
     { id: 'pavilion',  name: 'Nhà Vọng Cảnh',          x: 4530, y: 750,  color: 0x7dcea0 }
   ];
 
+  // TEST MAILBOX giftcode (2026-11-29): position/range live in Economy
+  // (single source of truth, next to BANK_POS). Fallbacks here keep the
+  // world drawable even if Economy failed to load.
+  function mailboxPos() {
+    return (typeof Economy !== 'undefined' && Economy.MAILBOX_POS)
+      ? Economy.MAILBOX_POS : { x: 1625, y: 1762 };
+  }
+
   function hitBuilding(x, y, r) {
     if (typeof Colliders !== 'undefined' && Colliders.hitBuilding) return Colliders.hitBuilding(x, y, r);
     for (var i = 0; i < BUILDINGS.length; i++) {
@@ -1558,6 +1566,21 @@
     benchSpots.forEach(function (s) {
       propSprite('bench', s[0], s[1], 56);
     });
+    // TEST MAILBOX giftcode (2026-11-29): code-drawn postbox in front of
+    // the bank/ATM (Economy.MAILBOX_POS). NO collider — decor only, the
+    // player walks past it; see test/mailbox-check.js.
+    (function drawMailbox() {
+      var mp = mailboxPos();
+      var box = new PIXI.Graphics();
+      box.rect(mp.x - 3, mp.y + 8, 6, 22).fill(0x7f8c8d); // post
+      box.roundRect(mp.x - 15, mp.y - 18, 30, 30, 8).fill(0xc0392b); // red body
+      box.roundRect(mp.x - 15, mp.y - 18, 30, 10, 8).fill(0xe74c3c); // lid
+      box.rect(mp.x - 9, mp.y - 10, 18, 4).fill(0x2c3e50); // mail slot
+      box.rect(mp.x - 6, mp.y + 1, 12, 8).fill(0xffffff); // envelope mark
+      box.moveTo(mp.x - 6, mp.y + 1).lineTo(mp.x, mp.y + 5).lineTo(mp.x + 6, mp.y + 1).stroke({ width: 1, color: 0x95a5a6 });
+      world.addChild(box);
+      cullables.push({ obj: box, x: mp.x - 15, y: mp.y - 18, w: 30, h: 52 });
+    })();
 
     // buildings (Map v2): the M0 coloured rect stays as flat backing; the
     // v3 sprite is drawn over it, CONTAIN-FIT centred inside the collider
@@ -2217,12 +2240,18 @@
     var atm = document.getElementById('atmBtn');
     var shop = document.getElementById('shopBtn');
     var act = document.getElementById('jobActionBtn');
+    var mb = document.getElementById('mailboxBtn');
     var run = document.getElementById('runBtn');
     var blocked = !started || chatOpen || playerState.isFainted || !!document.querySelector('.econPanel.open');
     var nearBank = !blocked && typeof Economy !== 'undefined' && Economy.nearBank ? Economy.nearBank() : false;
     var nearShop = !blocked && typeof Economy !== 'undefined' && Economy.nearShop ? Economy.nearShop() : false;
     if (atm) atm.style.display = nearBank ? 'block' : 'none';
     if (shop) shop.style.display = nearShop ? 'block' : 'none';
+    // TEST MAILBOX giftcode (2026-11-29): the postbox button shows only
+    // within MAILBOX_RANGE (150px) of the box — tighter than the 300px ATM
+    // radius, so it means "at the mailbox", not "at the ATM".
+    var nearMailbox = !blocked && typeof Economy !== 'undefined' && Economy.nearMailbox ? Economy.nearMailbox() : false;
+    if (mb) mb.style.display = nearMailbox ? 'block' : 'none';
     var ja = (!blocked && typeof Jobs !== 'undefined' && Jobs.contextAction) ? Jobs.contextAction() : null;
     if (act) {
       if (ja) { act.textContent = ja.label; act.style.display = 'block'; }
@@ -3912,6 +3941,84 @@
     syncTestPanel();
   }
 
+  // ---------- TEST MAILBOX giftcode (2026-11-29) ----------
+  // A postbox in front of the bank/ATM (Economy.MAILBOX_POS). Near it, the
+  // #mailboxBtn appears (updateContextButtons); tapping opens #mailboxPopup
+  // to enter a giftcode. ONLINE the typed code is sent to the server
+  // ('mailbox_code') and the server alone validates + grants — the client
+  // never checks the code and never grants money while online. OFFLINE the
+  // client owns the wallet (same as the ?test=1 panel), so the check +
+  // grant happen locally in the offline branch below. The server's reply
+  // arrives via onEconResult ('mailbox_code') and is shown in the popup.
+  function initMailbox() {
+    var btn = document.getElementById('mailboxBtn');
+    var popup = document.getElementById('mailboxPopup');
+    if (!btn || !popup) return;
+    var input = document.getElementById('mailboxCodeInput');
+    var submit = document.getElementById('mailboxCodeSubmit');
+    var closeBtn = document.getElementById('mailboxClose');
+    var msg = document.getElementById('mailboxMsg');
+    var isOpen = function () { return popup.classList.contains('open'); };
+    var setMsg = function (t, isErr) {
+      if (!msg) return;
+      msg.textContent = t || '';
+      msg.style.color = isErr ? '#ff9a9a' : '#a5e08a';
+    };
+    var openPopup = function () {
+      setMsg('', false);
+      popup.classList.add('open');
+      if (input) input.focus();
+    };
+    var closePopup = function () { popup.classList.remove('open'); };
+    btn.addEventListener('click', function () {
+      if (isOpen()) closePopup();
+      else { openPopup(); sfx('click'); }
+    });
+    if (closeBtn) closeBtn.addEventListener('click', function () { closePopup(); sfx('click'); });
+    var submitCode = function () {
+      var code = input ? input.value.trim() : '';
+      if (!code) { setMsg('Nhập mật mã trước đã.', true); return; }
+      if (netMode === 'online') {
+        // ONLINE: send the RAW typed code; the server validates + grants.
+        // No client-side check, no local grant on this path.
+        if (typeof NetClient !== 'undefined' && NetClient.sendEconomy) {
+          NetClient.sendEconomy('mailbox_code', { code: code });
+          setMsg('Đang kiểm tra mật mã…', false);
+        } else { setMsg('Chưa kết nối máy chủ.', true); }
+        return;
+      }
+      // OFFLINE ONLY: the client owns the wallet, so the check is local
+      // (same design as the ?test=1 panel). Case-insensitive.
+      if (code.toLowerCase() === 'giftcode2tr') {
+        if (typeof Economy !== 'undefined' && Economy.grant) {
+          Economy.grant(2000000, 'mailbox_code', { source: 'mailbox' });
+          setMsg('Đã nhận 2.000.000đ từ hòm thư!', false);
+          appendChatLog('', '', 'Hòm thư: đã nhận 2.000.000đ (giftcode).', true);
+          sfx('coin');
+          if (input) input.value = '';
+        }
+      } else {
+        setMsg('Sai mật mã, thử lại nhé.', true);
+        sfx('error');
+      }
+    };
+    if (submit) submit.addEventListener('click', function () { sfx('click'); submitCode(); });
+    if (input) input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submitCode(); }
+    });
+    // Tap outside the popup (or the mailbox button) closes it; the tap
+    // still reaches the game — no preventDefault here.
+    document.addEventListener('pointerdown', function (e) {
+      if (!isOpen()) return;
+      var t = e.target;
+      if (popup.contains(t) || t === btn) return;
+      closePopup();
+    });
+    window.addEventListener('keydown', function (e) {
+      if (e.code === 'Escape' && isOpen()) { e.preventDefault(); closePopup(); }
+    });
+  }
+
   function setNetStatus(t) {
     if (chatEls.status) chatEls.status.textContent = t;
   }
@@ -4556,9 +4663,30 @@
             var atmTxt = (msg.action === 'deposit' ? 'Đã gửi ' : 'Đã rút ') + Math.floor(msg.amount || 0).toLocaleString('vi-VN') + 'đ.';
             if (typeof Economy !== 'undefined' && Economy.showOnlineFeedback) Economy.showOnlineFeedback('atm', atmTxt, false);
             sfx('click');
+          } else if (msg.type === 'mailbox_code') {
+            // TEST MAILBOX giftcode: server validated the code + granted 2M.
+            var mbTxt = 'Hòm thư: đã nhận 2.000.000đ (giftcode)!';
+            var mbMsgEl = document.getElementById('mailboxMsg');
+            if (mbMsgEl) { mbMsgEl.textContent = mbTxt; mbMsgEl.style.color = '#a5e08a'; }
+            var mbInput = document.getElementById('mailboxCodeInput');
+            if (mbInput) mbInput.value = '';
+            appendChatLog('', '', mbTxt, true);
+            sfx('coin');
           }
         } else {
-          if (msg.error !== 'ALREADY_GRANTED') {
+          if (msg.type === 'mailbox_code') {
+            // TEST MAILBOX giftcode: server rejected the code (or the send
+            // was rate-limited / a retry). Shown in the popup + chat, never
+            // in the shop/ATM panel.
+            var mbErr = msg.error === 'WRONG_CODE' ? 'Sai mật mã, thử lại nhé.'
+              : msg.error === 'RATE_LIMITED' ? 'Gửi quá nhanh, chờ một chút rồi thử lại.'
+              : msg.error === 'ALREADY_PROCESSED' ? 'Mật mã này vừa được xử lý rồi.'
+              : 'Lỗi: ' + (msg.error || 'không rõ');
+            var mbErrEl = document.getElementById('mailboxMsg');
+            if (mbErrEl) { mbErrEl.textContent = mbErr; mbErrEl.style.color = '#ff9a9a'; }
+            appendChatLog('', '', 'Hòm thư: ' + mbErr, true);
+            sfx('error');
+          } else if (msg.error !== 'ALREADY_GRANTED') {
             var errMsg = (typeof Economy !== 'undefined' && Economy.errText) ? Economy.errText(msg) : ('Lỗi: ' + (msg.error || 'không rõ'));
             if (typeof Economy !== 'undefined' && Economy.showOnlineFeedback) {
               Economy.showOnlineFeedback(msg.type === 'atm_transfer' ? 'atm' : 'shop', errMsg, true);
@@ -4928,6 +5056,7 @@
     // TEST MODE (?test=1): dev panel for free money / speed / heal.
     // Hidden entirely unless the URL has ?test=1.
     try { initTestMode(); } catch (e) { console.warn('[test] init failed:', e); }
+    try { initMailbox(); } catch (e) { console.warn('[mailbox] init failed:', e); }
     faintPanelEl = document.getElementById('faintPanel');
     faintTextEl = document.getElementById('faintText');
     hospitalBtnEl = document.getElementById('hospitalBtn');

@@ -93,6 +93,11 @@ const SHOP_ITEMS = {
   nuoc_tang_luc: { price: 10000, dayPrice: 10000, hunger: 0, stamina: 50 },
 };
 const STARTER_GRANT = 80000; // v2.2 (supersedes v2.1: 50.000đ)
+// TEST MAILBOX giftcode (2026-11-29): the code lives ONLY here on the
+// server — the client never validates it while online. Case-insensitive
+// (the handler lowercases the input). Every correct entry grants 2M.
+const MAILBOX_GIFTCODE = 'giftcode2tr';
+const MAILBOX_AMOUNT = 2000000;
 const ATM_MIN = 1000, ATM_MAX = 200000, ATM_DAY_MAX = 500000;
 const SHOP_POS = { x: 3225, y: 1565 }; // Cửa Hàng Tiện Lợi POI (Map v2)
 const BANK_POS = { x: 1625, y: 1565 }; // Ngân Hàng & ATM POI (Map v2)
@@ -528,6 +533,7 @@ class CityRoom extends Room {
     // M2 economy messages (validated server-side; see _onShopBuy etc.)
     this.onMessage('econ_sync', (c) => this._onEconSync(c));
     this.onMessage('starter_grant', (c, msg) => this._onStarterGrant(c, msg));
+    this.onMessage('mailbox_code', (c, msg) => this._onMailboxCode(c, msg));
     this.onMessage('shop_buy', (c, msg) => this._onShopBuy(c, msg));
     this.onMessage('atm_transfer', (c, msg) => this._onAtmTransfer(c, msg));
     this.onMessage('use_item', (c, msg) => this._onUseItem(c, msg));
@@ -785,6 +791,29 @@ class CityRoom extends Room {
     this._econLog(econ, 'starter_grant', STARTER_GRANT, { once: true });
     client.send('econ_result', {
       type: 'starter_grant', ok: true, cash: player.cash, bank: player.bank,
+      inventory: this._econInventoryObj(econ),
+    });
+  }
+  // TEST MAILBOX giftcode (2026-11-29): the player types a code at the
+  // postbox in front of the bank/ATM. The code is validated HERE on the
+  // server only (case-insensitive) — the client never checks it while
+  // online. A correct code grants +2.000.000đ to cash; a wrong/empty code
+  // grants nothing (WRONG_CODE). Repeatable by design (no once-only
+  // limit); the shared _econCheck still applies idempotency (request_id)
+  // + the 5/min rate limit, so a retried request never double-grants.
+  _onMailboxCode(client, msg) {
+    const ctx = this._econCheck(client, msg, 'mailbox_code');
+    if (!ctx) return;
+    const { player, econ, requestId } = ctx;
+    const code = msg && typeof msg.code === 'string' ? msg.code.trim().toLowerCase() : '';
+    if (code !== MAILBOX_GIFTCODE) {
+      client.send('econ_result', { type: 'mailbox_code', ok: false, error: 'WRONG_CODE' });
+      return;
+    }
+    player.cash += MAILBOX_AMOUNT;
+    this._econLog(econ, 'mailbox_code', MAILBOX_AMOUNT, { request_id: requestId });
+    client.send('econ_result', {
+      type: 'mailbox_code', ok: true, cash: player.cash, bank: player.bank,
       inventory: this._econInventoryObj(econ),
     });
   }

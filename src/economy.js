@@ -34,6 +34,12 @@
   var SHOWROOM_POS = { x: 1640, y: 3280 }; // Showroom Xe Máy POI (Map v2)
   var MOTEL_POS = { x: 3230, y: 3275 }; // Khu Nhà Trọ POI (Map v2)
   var SHOP_RANGE = 300; // must be within 300px to open shop/ATM (SRS gameplay)
+  // TEST MAILBOX giftcode (2026-11-29): a postbox IN FRONT OF the bank/ATM.
+  // Bank rect x1400 y1400 w450 h330 (south wall y=1730); the mailbox stands
+  // 32px south of the wall, centred on the bank (x=1625), on the approach
+  // from the plaza/spawn. It has NO collider (decor only, see main.js).
+  var MAILBOX_POS = { x: 1625, y: 1762 };
+  var MAILBOX_RANGE = 150; // tighter than the 300px ATM radius: "at the mailbox"
   var LS_KEY = 'dta_m2_wallet_v1';
 
   // M4 vehicles (§8.1 — LOCKED prices/speeds, shared/m3.js is the source
@@ -511,6 +517,13 @@
     if (!state) return false;
     return Math.hypot(state.x - BANK_POS.x, state.y - BANK_POS.y) <= SHOP_RANGE;
   }
+  function nearMailbox() {
+    // TEST MAILBOX giftcode (2026-11-29): within MAILBOX_RANGE of the
+    // postbox in front of the bank. The box sits outside the building, so
+    // the player can stand right next to it (closest approach ~31px).
+    if (!state) return false;
+    return Math.hypot(state.x - MAILBOX_POS.x, state.y - MAILBOX_POS.y) <= MAILBOX_RANGE;
+  }
   function nearShowroom() {
     if (!state) return false;
     return Math.hypot(state.x - SHOWROOM_POS.x, state.y - SHOWROOM_POS.y) <= SHOP_RANGE;
@@ -948,7 +961,8 @@
     },
     buy: buy, buyAsync: buyAsync, useItem: useItem, atm: atm,
     starterGrant: starterGrant, nearShop: nearShop, nearBank: nearBank,
-    nearShowroom: nearShowroom, nearMotel: nearMotel,
+    nearShowroom: nearShowroom, nearMotel: nearMotel, nearMailbox: nearMailbox,
+    MAILBOX_POS: MAILBOX_POS, MAILBOX_RANGE: MAILBOX_RANGE,
     faintLoss: faintLoss, hospitalFee: hospitalFee, grant: grant,
     // M4 vehicles + motel (offline)
     buyVehicle: buyVehicle, mountVehicle: mountVehicle, dismountVehicle: dismountVehicle,

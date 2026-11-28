@@ -42,6 +42,13 @@
     border-radius: 50%; border: 2px solid #fff; background: rgba(39,174,96,0.9); color: #fff;
     font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; pointer-events: auto; }
   #shopBtn:active { background: rgba(30,132,73,0.95); }
+  /* --- MAILBOX button (TEST MAILBOX giftcode 2026-11-29): postbox in front
+     of the bank/ATM — shown only within 150px of the box (updateContextButtons).
+     Next slot in the right column (496), red like the postbox. --- */
+  #mailboxBtn { position: fixed; right: 14px; top: 496px; z-index: 6; width: 36px; height: 36px;
+    border-radius: 50%; border: 2px solid #fff; background: rgba(192,57,43,0.9); color: #fff;
+    font-family: sans-serif; font-size: 10px; font-weight: bold; cursor: pointer; pointer-events: auto; }
+  #mailboxBtn:active { background: rgba(150,40,27,0.95); }
   /* --- settings gear (HUD rework 2026-11-28): the single entry point for
      VFX / music / SFX settings — opens #settingsPopup. Top of the right
      column (246), where the old VFX button was. --- */
@@ -82,7 +89,7 @@
   #runBtn:active { background: rgba(44,62,80,0.95); }
   #runBtn.running { background: rgba(230,126,34,0.95); }
   /* --- contextual buttons are hidden until the player is near the spot --- */
-  #atmBtn, #shopBtn, #jobActionBtn { display: none; }
+  #atmBtn, #shopBtn, #jobActionBtn, #mailboxBtn { display: none; }
   /* --- JOB button (M3: Shipper / Bác sĩ / Tài xế) --- */
   #jobBtn { position: fixed; right: 14px; top: 292px; z-index: 6; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid #fff; background: rgba(211,84,0,0.9); color: #fff;
@@ -271,6 +278,7 @@
 <button id="chatBtn" type="button">CHAT</button>
 <button id="shopBtn" type="button">SHOP</button>
 <button id="atmBtn" type="button">ATM</button>
+<button id="mailboxBtn" type="button">THƯ</button>
 <button id="jobBtn" type="button">NGHỀ</button>
 <button id="jobActionBtn" type="button">Nhận</button>
 <button id="gearBtn" type="button">⚙️</button>
@@ -279,6 +287,20 @@
   <label class="settingsRow"><input type="checkbox" id="vfxChk"> Hiệu ứng</label>
   <label class="settingsRow"><input type="checkbox" id="musicChk"> Nhạc nền</label>
   <label class="settingsRow"><input type="checkbox" id="sfxChk"> Âm thanh</label>
+</div>
+<!-- TEST MAILBOX giftcode (2026-11-29): bottom-centred econPanel, same
+     pattern as the shop/ATM panels (.atmRow input + button, .econMsg line).
+     The popup is an .econPanel, so updateContextButtons hides the mailbox
+     button while it is open. -->
+<div id="mailboxPopup" class="econPanel">
+  <button type="button" class="closeBtn" id="mailboxClose">✕</button>
+  <h3>Hòm Thư — Giftcode</h3>
+  <div class="sub">Nhập mật mã nhận quà. Nhập đúng được +2.000.000đ, sai thì không được gì.</div>
+  <div class="atmRow">
+    <input id="mailboxCodeInput" type="text" placeholder="Nhập mật mã…" autocomplete="off" maxlength="32">
+    <button type="button" id="mailboxCodeSubmit">Nhận</button>
+  </div>
+  <div class="econMsg" id="mailboxMsg"></div>
 </div>
 <button id="rideBtn" type="button">LÊN XE</button>
 <button id="runBtn" type="button">🚶 Đi bộ</button>

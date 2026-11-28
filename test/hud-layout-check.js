@@ -103,8 +103,8 @@ check('permanent buttons grouped in one corner (gear..chat span <= 100px)',
   'span ' + (btnTops.chatBtn.top - btnTops.gearBtn.top) + 'px');
 check('VFX/SFX buttons are gone from the markup',
   htmlSrc.indexOf('id="vfxBtn"') === -1 && htmlSrc.indexOf('id="sfxBtn"') === -1);
-check('contextual buttons hidden by default in CSS (ATM/SHOP/job-action)',
-  /#atmBtn, #shopBtn, #jobActionBtn \{ display: none; \}/.test(htmlSrc));
+check('contextual buttons hidden by default in CSS (ATM/SHOP/job-action/mailbox)',
+  /#atmBtn, #shopBtn, #jobActionBtn, #mailboxBtn \{ display: none; \}/.test(htmlSrc));
 check('run toggle pill: left 38px, bottom 142px (above the joystick), smaller',
   /#runBtn \{ position: fixed; left: 38px; bottom: 142px;[^}]*?padding: 6px 10px;[^}]*?font-size: 12px;/.test(htmlSrc));
 check('settings popup anchored left of the gear cluster',
