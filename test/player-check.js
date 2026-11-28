@@ -1,25 +1,32 @@
-/* Cuộc Sống Ảo — test/player-check.js (player action frames, 2026-11-28)
-   The main character animates with 3 action rows (walk / run / ride) x 4
-   frames, side view facing left, from assets/characters/player/
-   (sprite-sheet-gen pipeline). No stand row — idle keeps the front-view
-   heroFull sprite, as does pure up/down movement. Frames advance by
-   DISTANCE traveled (~14px/frame), not wall-clock, so the feet match
-   ground speed and stop when the player pauses (same rule as the cô ba
-   v2 animator). Remote players whose
-   base texture is heroFull share the same animator; other avatars keep
-   their own full-body sprite. The 12 PNGs are uploaded (commit 6103be0);
-   the code must stay safe if one is missing: loadTextures is per-file
-   try/catch (a 404 leaves TEX[k] null), makeFullBody falls back to the
-   M0 code-drawn person, and the animator no-ops when there is no sprite
-   and skips null frame textures.
+/* Cuộc Sống Ảo — test/player-check.js (player action frames v2, 2026-11-28)
+   The main character animates with 12 DIRECTION-AWARE frames from
+   assets/characters/player-v2/ (CHARACTER ASSET SPEC v2: stand 3 angles,
+   walk 3 angles x 2 steps, fall 3 angles; side view flipped in code),
+   mirroring the cô ba v2 animator. States are '<motion>_<view>':
+   stand/walk/run x front/side/back, plus ride (the OLD side-view frames —
+   no v2 ride pose exists yet) and fall_front (faint). Sprint reuses the
+   walk frames (the higher speed already steps them faster), so there is
+   no run row. Walk steps advance by DISTANCE traveled (~14px/step), not
+   wall-clock, so the feet match ground speed and stop when the player
+   pauses (same rule as the cô ba v2 animator). Idle = stand in the last
+   facing (up -> back, down -> front, horizontal -> side); the flip is
+   owned by the animator (side view faces left as drawn). Remote players
+   whose base texture is heroFull share the same animator; other avatars
+   keep their own full-body sprite. The 12 v2 PNGs are uploaded (commit
+   c2ca409); the code must stay safe if one is missing: loadTextures is
+   per-file try/catch (a 404 leaves TEX[k] null), makeFullBody falls back
+   to the old heroFull sprite, and the animator no-ops when there is no
+   sprite and skips null frame textures. The 8 old side-only walk/run
+   PNGs under assets/characters/player/ are orphaned (the connector
+   cannot delete files) — no code may load them anymore.
    This check unit-tests the CLIENT animator headless (no browser, no
-   PIXI): playerAnimState / updatePlayerAnim / playerApplyFrame are
-   extracted from src/main.js by brace matching and run with stubbed
-   textures. It also locks the wiring: 12 ASSET_FILES entries, the
-   buildWorld spr hookup, the updatePlayer + updateRemotePlayers hooks,
-   the fainted restore, and the left-facing flip fix (side frames face
-   left: moving left shows them as drawn, moving right mirrors them —
-   the old mapping was inverted for side-view art).
+   PIXI): playerFacing / playerAnimState / playerFrameKey /
+   updatePlayerAnim / playerApplyFrame are extracted from src/main.js by
+   brace matching and run with stubbed textures. It also locks the wiring:
+   12 player2_* + 4 player_ride_* ASSET_FILES entries, the buildWorld
+   spr+face hookup, the updatePlayer + updateRemotePlayers hooks (with
+   the remote lerp smoothing), the fainted fall_front restore, and the
+   left-facing flip fix.
    Run: node test/player-check.js   (exit 0 = all PASS) */
 'use strict';
 
@@ -47,159 +54,244 @@ function extractFn(src, sig) {
   }
   return null;
 }
-var stateSrc = extractFn(mainSrc, 'function playerAnimState(riding, sprinting, moving, horizontal)');
-var animSrc = extractFn(mainSrc, 'function updatePlayerAnim(t, dt, state, dist)');
+var facingSrc = extractFn(mainSrc, 'function playerFacing(dx, dy)');
+var stateSrc = extractFn(mainSrc, 'function playerAnimState(riding, fainted, sprinting, moving, dx, dy, lastFacing)');
+var keySrc = extractFn(mainSrc, 'function playerFrameKey(state, frame)');
+var animSrc = extractFn(mainSrc, 'function updatePlayerAnim(t, dt, state, dist, dx, dy)');
 var applySrc = extractFn(mainSrc, 'function playerApplyFrame(t)');
+check('playerFacing exists in src/main.js', !!facingSrc);
 check('playerAnimState exists in src/main.js', !!stateSrc);
+check('playerFrameKey exists in src/main.js', !!keySrc);
 check('updatePlayerAnim exists in src/main.js', !!animSrc);
 check('playerApplyFrame exists in src/main.js', !!applySrc);
 
 // ---- wiring: asset table -------------------------------------------------
-var rows = ['walk', 'run', 'ride'];
+var v2keys = [
+  'player2_stand_front', 'player2_stand_side', 'player2_stand_back',
+  'player2_walk_front_0', 'player2_walk_front_1',
+  'player2_walk_side_0', 'player2_walk_side_1',
+  'player2_walk_back_0', 'player2_walk_back_1',
+  'player2_fall_front', 'player2_fall_side', 'player2_fall_back'
+];
 var found = 0, badPath = [];
-rows.forEach(function (row) {
-  for (var i = 0; i < 4; i++) {
-    var m = mainSrc.match(new RegExp('player_' + row + '_' + i + ":\\s*'([^']+)'"));
-    if (m) {
-      found++;
-      if (m[1] !== 'assets/characters/player/' + row + '_' + i + '.png') badPath.push(m[1]);
-    }
+v2keys.forEach(function (key) {
+  var m = mainSrc.match(new RegExp(key + ":\\s*'([^']+)'"));
+  if (m) {
+    found++;
+    var want = 'assets/characters/player-v2/' + key.slice('player2_'.length) + '.png';
+    if (m[1] !== want) badPath.push(m[1] + ' != ' + want);
   }
 });
-check('12 player ASSET_FILES entries (3 rows x 4)', found === 12, 'found=' + found);
-check('all player entries point at assets/characters/player/', badPath.length === 0, badPath.join(', '));
-check('PLAYER_FRAMES lists the same 3 rows x 4 keys',
-  rows.every(function (row) {
-    return ['0', '1', '2', '3'].every(function (i) {
-      return mainSrc.indexOf("'player_" + row + '_' + i + "'") >= 0;
-    });
-  }));
-check('PLAYER_RUN_SPEED is 240 (walk 180, sprint 300)',
-  /var PLAYER_RUN_SPEED = 240;/.test(mainSrc));
+check('12 player2 ASSET_FILES entries (stand/walk/fall x 3 views)', found === 12, 'found=' + found);
+check('all player2 entries point at assets/characters/player-v2/', badPath.length === 0, badPath.join(', '));
+check('PLAYER2_FRAMES lists the same 12 keys',
+  v2keys.every(function (k) { return mainSrc.indexOf("'" + k + "'") >= 0; }));
+var rideFound = 0;
+for (var ri = 0; ri < 4; ri++) {
+  if (new RegExp("player_ride_" + ri + ":\\s*'assets/characters/player/ride_" + ri + "\\.png'").test(mainSrc)) rideFound++;
+}
+check('4 player_ride_* ASSET_FILES entries kept (old side-view ride frames)', rideFound === 4, 'found=' + rideFound);
+check('no old player_walk_/player_run_ ASSET_FILES entries remain',
+  !/player_(walk|run)_\d:\s*'assets\/characters\/player\//.test(mainSrc));
 check('PLAYER_STEP_PX is 14 (one frame per ~14px traveled, distance-based)',
   /var PLAYER_STEP_PX = 14;/.test(mainSrc) && !/PLAYER_FRAME_MS/.test(mainSrc));
+check('PLAYER_RUN_SPEED is 240 (walk 180, sprint 300)',
+  /var PLAYER_RUN_SPEED = 240;/.test(mainSrc));
 
 // ---- wiring: local player ------------------------------------------------
-check('buildWorld hooks playerAnim.spr from the player face sprite',
-  /playerAnim\.spr = \(pFace\.children/.test(mainSrc));
-check('updatePlayer drives the animator (riding/sprint/moving/horizontal) + distance',
-  /playerAnimState\(!!currentRidingId\(\), sprinting, len > 0\.1, Math\.abs\(input\.dx\) > 0\.1\)/.test(mainSrc) &&
+check('buildWorld hooks playerAnim.spr + .face from the player face sprite',
+  /playerAnim\.spr = \(pFace\.children/.test(mainSrc) &&
+  /playerAnim\.face = pFace;/.test(mainSrc));
+check('local player base texture is the v2 stand frame (heroFull fallback)',
+  /player = makeFullBody\(TEX\.player2_stand_front \|\| TEX\.heroFull, playerState\.name\);/.test(mainSrc));
+check('updatePlayer drives the animator (riding/fainted/sprint/moving/dx/dy/facing) + distance',
+  /playerAnimState\(!!currentRidingId\(\), playerState\.isFainted, sprinting, len > 0\.1, input\.dx, input\.dy, playerAnim\.facing\)/.test(mainSrc) &&
   /var pMoved = Math\.hypot\(playerState\.x - ox, playerState\.y - oy\);/.test(mainSrc) &&
-  mainSrc.indexOf('updatePlayerAnim(playerAnim, dt, pState, pMoved)') >= 0);
-check('fainted branch restores the idle (front-view) frame',
-  /Fainted: back to the front-view sprite/.test(mainSrc) &&
-  mainSrc.indexOf("playerAnim.animState = 'idle'; playerAnim.animFrame = 0; playerAnim.animDist = 0;") >= 0);
+  mainSrc.indexOf('updatePlayerAnim(playerAnim, dt, pState, pMoved, input.dx, input.dy)') >= 0);
+check('fainted branch restores the fall_front frame (not heroFull)',
+  /Fainted: the v2 fall frame \(fall_front\)/.test(mainSrc) &&
+  mainSrc.indexOf("playerAnim.animState = 'fall_front'; playerAnim.animFrame = 0; playerAnim.animDist = 0;") >= 0);
 
-// ---- wiring: flip (left-facing art) --------------------------------------
-check('player flip: side view moving left shows as drawn (+1), right mirrors (-1)',
-  /var pSide = playerAnim\.animState !== 'idle';/.test(mainSrc) &&
-  /if \(input\.dx < -0\.1\) face2\.scale\.x = pSide \? 1 : -1;/.test(mainSrc) &&
-  /else if \(input\.dx > 0\.1\) face2\.scale\.x = pSide \? -1 : 1;/.test(mainSrc));
-check('cô ba flip is owned by her v2 animator (no isCoba ternary in updateNPCs)',
-  !/n\.isCoba \? 1 : -1/.test(mainSrc) &&
-  mainSrc.indexOf('function updateCobaAnim(n, dt, dx, dy)') >= 0);
-check('animator never flips the sprite itself (face flip only, existing code)',
-  animSrc && animSrc.indexOf('scale') < 0 && applySrc && applySrc.indexOf('scale') < 0);
+// ---- wiring: flip (left-facing art, owned by the animator) --------------
+check('player flip is owned by updatePlayerAnim (no pSide/rSide flip blocks in callers)',
+  !/var pSide = playerAnim/.test(mainSrc) &&
+  !/var rSide = r\.playerAnim/.test(mainSrc) &&
+  animSrc && animSrc.indexOf('t.face.scale.x') >= 0);
+check('animator never flips the sprite itself (face flip only)',
+  animSrc && animSrc.indexOf('spr.scale') < 0 && applySrc && applySrc.indexOf('scale') < 0);
 
 // ---- wiring: remote players ----------------------------------------------
-check('createRemotePlayer gives hero/citizen avatars a playerAnim copy',
-  /entry\.playerAnim = \(entry\.avatar === 'hero' \|\| entry\.avatar === 'citizen'\)/.test(mainSrc));
-check('createRemotePlayer stores vehicleId on the entry',
-  /vehicleId: p\.vehicleId \|\| ''/.test(mainSrc));
-check('syncRemotePlayer stores the synced vehicleId',
-  /if \(p\.vehicleId !== undefined\) entry\.vehicleId = p\.vehicleId \|\| '';/.test(mainSrc));
-check('updateRemotePlayers animates hero remotes + side-aware flip',
-  /playerAnimState\(!!r\.vehicleId, rSpeed > PLAYER_RUN_SPEED,/.test(mainSrc) &&
-  /updatePlayerAnim\(r\.playerAnim, dt, rState, Math\.hypot\(mdx, mdy\)\)/.test(mainSrc) &&
-  /var rSide = r\.playerAnim && r\.playerAnim\.animState !== 'idle';/.test(mainSrc));
+check('createRemotePlayer gives hero/citizen avatars a playerAnim copy with face + facing',
+  /entry\.playerAnim = \(entry\.avatar === 'hero' \|\| entry\.avatar === 'citizen'\)/.test(mainSrc) &&
+  /animState: 'stand_front', animFrame: 0, animDist: 0, facing: 'front'/.test(mainSrc));
+check('fullTexFor gives hero/citizen remotes the v2 stand frame (heroFull fallback)',
+  /TEX\.player2_stand_front \|\| TEX\.heroFull/.test(mainSrc));
+check('updateRemotePlayers smooths the lerp displacement for the facing (FACE_SMOOTH_TAU)',
+  /r\.faceSm\.x \+= \(mdx - r\.faceSm\.x\) \* ra;/.test(mainSrc) &&
+  /Math\.exp\(-dt \/ FACE_SMOOTH_TAU\)/.test(mainSrc) &&
+  /playerAnimState\(!!r\.vehicleId, !!r\.isFainted, rSpeed > PLAYER_RUN_SPEED,/.test(mainSrc) &&
+  mainSrc.indexOf('updatePlayerAnim(r.playerAnim, dt, rState, Math.hypot(mdx, mdy), r.faceSm.x, r.faceSm.y)') >= 0);
 
 // ---- run the animator headless -------------------------------------------
-var PLAYER_FRAMES = {
-  walk: ['player_walk_0', 'player_walk_1', 'player_walk_2', 'player_walk_3'],
-  run: ['player_run_0', 'player_run_1', 'player_run_2', 'player_run_3'],
+var PLAYER2_FRAMES = {
+  stand: { front: 'player2_stand_front', side: 'player2_stand_side', back: 'player2_stand_back' },
+  walk: {
+    front: ['player2_walk_front_0', 'player2_walk_front_1'],
+    side: ['player2_walk_side_0', 'player2_walk_side_1'],
+    back: ['player2_walk_back_0', 'player2_walk_back_1']
+  },
+  fall: { front: 'player2_fall_front', side: 'player2_fall_side', back: 'player2_fall_back' },
   ride: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
 };
 var PLAYER_STEP_PX = 14;
 var CHAR_H = 40;
 function makeAnim(TEX) {
-  var factory = new Function('TEX', 'CHAR_H', 'PLAYER_FRAMES', 'PLAYER_STEP_PX',
-    stateSrc + '\n' + animSrc + '\n' + applySrc +
-    '\nreturn { playerAnimState: playerAnimState, updatePlayerAnim: updatePlayerAnim };');
-  return factory(TEX, CHAR_H, PLAYER_FRAMES, PLAYER_STEP_PX);
+  var factory = new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES', 'PLAYER_STEP_PX',
+    facingSrc + '\n' + stateSrc + '\n' + keySrc + '\n' + animSrc + '\n' + applySrc +
+    '\nreturn { playerFacing: playerFacing, playerAnimState: playerAnimState, playerFrameKey: playerFrameKey, updatePlayerAnim: updatePlayerAnim };');
+  return factory(TEX, CHAR_H, PLAYER2_FRAMES, PLAYER_STEP_PX);
 }
 function fakeTex(name, w, h) { return { name: name, width: w, height: h }; }
-function makeT(TEX) {
-  return { spr: { texture: null, width: 0, height: 0 }, animState: 'idle', animFrame: 0, animDist: 0 };
+function makeT() {
+  return {
+    spr: { texture: null, width: 0, height: 0 },
+    face: { scale: { x: 1, y: 1 } },
+    animState: 'stand_front', animFrame: 0, animDist: 0, facing: 'front'
+  };
 }
 var anim = makeAnim({});
 
+// facing: dominant direction (same rule as cô ba)
+check('facing: up -> back', anim.playerFacing(0, -10) === 'back');
+check('facing: down -> front', anim.playerFacing(0, 10) === 'front');
+check('facing: left -> side', anim.playerFacing(-10, 0) === 'side');
+check('facing: right -> side', anim.playerFacing(10, 0) === 'side');
+check('facing: up-dominant diagonal -> back', anim.playerFacing(5, -10) === 'back');
+check('facing: down-dominant diagonal -> front', anim.playerFacing(5, 10) === 'front');
+check('facing: exact tie counts as horizontal -> side', anim.playerFacing(10, 10) === 'side' && anim.playerFacing(10, -10) === 'side');
+
 // state selection
-check('state: riding beats sprinting/moving -> ride',
-  anim.playerAnimState(true, true, true, true) === 'ride');
+check('state: fainted beats riding/moving -> fall_front',
+  anim.playerAnimState(true, true, true, true, 0, 10, 'side') === 'fall_front');
+check('state: riding -> ride',
+  anim.playerAnimState(true, false, false, true, 0, 10, 'front') === 'ride');
 check('state: riding while idle still -> ride',
-  anim.playerAnimState(true, false, false, false) === 'ride');
-check('state: sprinting + moving horizontal -> run',
-  anim.playerAnimState(false, true, true, true) === 'run');
-check('state: moving horizontal, not sprinting -> walk',
-  anim.playerAnimState(false, false, true, true) === 'walk');
-check('state: moving but pure vertical -> idle (front view kept)',
-  anim.playerAnimState(false, true, true, false) === 'idle');
-check('state: sprinting but not moving -> idle',
-  anim.playerAnimState(false, true, false, true) === 'idle');
-check('state: idle -> idle', anim.playerAnimState(false, false, false, false) === 'idle');
+  anim.playerAnimState(true, false, false, false, 0, 0, 'front') === 'ride');
+check('state: moving up -> walk_back',
+  anim.playerAnimState(false, false, false, true, 0, -10, 'front') === 'walk_back');
+check('state: sprinting up -> run_back',
+  anim.playerAnimState(false, false, true, true, 0, -10, 'front') === 'run_back');
+check('state: moving down -> walk_front',
+  anim.playerAnimState(false, false, false, true, 0, 10, 'side') === 'walk_front');
+check('state: moving left -> walk_side',
+  anim.playerAnimState(false, false, false, true, -10, 0, 'front') === 'walk_side');
+check('state: moving right, sprinting -> run_side',
+  anim.playerAnimState(false, false, true, true, 10, 0, 'front') === 'run_side');
+check('state: idle keeps last facing -> stand_<facing>',
+  anim.playerAnimState(false, false, false, false, 0, 0, 'back') === 'stand_back' &&
+  anim.playerAnimState(false, false, false, false, 0, 0, 'side') === 'stand_side' &&
+  anim.playerAnimState(false, false, false, false, 0, 0, 'front') === 'stand_front');
+check('state: sprinting but not moving -> stand (no run while idle)',
+  anim.playerAnimState(false, false, true, false, 0, 0, 'side') === 'stand_side');
+
+// frame-key resolution
+check('key: stand_front/side/back resolve to the stand frames',
+  anim.playerFrameKey('stand_front', 0) === 'player2_stand_front' &&
+  anim.playerFrameKey('stand_side', 0) === 'player2_stand_side' &&
+  anim.playerFrameKey('stand_back', 0) === 'player2_stand_back');
+check('key: walk_side 0/1 resolve to the walk side frames',
+  anim.playerFrameKey('walk_side', 0) === 'player2_walk_side_0' &&
+  anim.playerFrameKey('walk_side', 1) === 'player2_walk_side_1');
+check('key: run_back shares the walk back frames (no run row)',
+  anim.playerFrameKey('run_back', 0) === 'player2_walk_back_0' &&
+  anim.playerFrameKey('run_back', 1) === 'player2_walk_back_1');
+check('key: ride 0..3 resolve to the old ride frames',
+  anim.playerFrameKey('ride', 0) === 'player_ride_0' &&
+  anim.playerFrameKey('ride', 3) === 'player_ride_3');
+check('key: fall_front resolves to the fall front frame',
+  anim.playerFrameKey('fall_front', 0) === 'player2_fall_front');
 
 // no sprite (M0 fallback, PNGs not uploaded yet): no-op, no throw
-var tNoSpr = { spr: null, animState: 'idle', animFrame: 0, animDist: 0 };
+var tNoSpr = makeT(); tNoSpr.spr = null;
 var threw = false;
-try { anim.updatePlayerAnim(tNoSpr, 0.2, 'walk', 14); } catch (e) { threw = true; }
+try { anim.updatePlayerAnim(tNoSpr, 0.2, 'walk_side', 14, 10, 0); } catch (e) { threw = true; }
 check('animator with no sprite (PNGs missing) is a no-op, no throw', !threw);
 
 // all textures null (PNGs missing): no throw, texture stays null
 var animNull = makeAnim({});
-var tNull = makeT({});
+var tNull = makeT();
 threw = false;
 try {
-  animNull.updatePlayerAnim(tNull, 0.2, 'walk', 14);
-  animNull.updatePlayerAnim(tNull, 0.2, 'walk', 14);
+  animNull.updatePlayerAnim(tNull, 0.2, 'walk_side', 14, 10, 0);
+  animNull.updatePlayerAnim(tNull, 0.2, 'walk_side', 14, 10, 0);
 } catch (e) { threw = true; }
 check('animator with all textures null is a no-op, no throw', !threw && tNull.spr.texture === null);
 
-// textures present: walk cycles through frames by DISTANCE, size stays 40px tall
+// textures present: distance-based walk, flip, height
 var TEX = { heroFull: fakeTex('heroFull', 100, 200) };
-rows.forEach(function (row) {
-  for (var i = 0; i < 4; i++) TEX['player_' + row + '_' + i] = fakeTex('player_' + row + '_' + i, 280, 280);
-});
+v2keys.forEach(function (k) { TEX[k] = fakeTex(k, 880, 870); });
+for (var ri2 = 0; ri2 < 4; ri2++) TEX['player_ride_' + ri2] = fakeTex('player_ride_' + ri2, 280, 280);
 var animFull = makeAnim(TEX);
-var t = makeT(TEX);
-t.spr.texture = TEX.heroFull; t.spr.height = 40; t.spr.width = 20;
-animFull.updatePlayerAnim(t, 0.16, 'walk', 7); // 7px < step 14px: no advance yet
-check('walk: 7px traveled stays on frame 0', t.animState === 'walk' && t.animFrame === 0,
+var t = makeT();
+t.spr.texture = TEX.player2_stand_front; t.spr.height = 40; t.spr.width = 40;
+animFull.updatePlayerAnim(t, 0.16, 'walk_side', 7, 7, 0); // 7px < step 14px: no advance yet
+check('walk: 7px traveled stays on frame 0', t.animState === 'walk_side' && t.animFrame === 0,
   t.animState + '/' + t.animFrame);
-animFull.updatePlayerAnim(t, 0.16, 'walk', 7); // +7px = 14px total -> step
+check('walk: moving right mirrors the side view (face.scale.x = -1)',
+  t.face.scale.x === -1, 'scale.x=' + t.face.scale.x);
+animFull.updatePlayerAnim(t, 0.16, 'walk_side', 7, 7, 0); // +7px = 14px total -> step
 check('walk: 14px total advances one frame', t.animFrame === 1,
   'frame=' + t.animFrame);
-check('walk: texture swaps to walk_1, height stays 40px',
-  t.spr.texture === TEX.player_walk_1 && t.spr.height === 40,
+check('walk: texture swaps to walk_side_1, height stays 40px',
+  t.spr.texture === TEX.player2_walk_side_1 && t.spr.height === 40,
   (t.spr.texture && t.spr.texture.name) + ' h=' + t.spr.height);
-animFull.updatePlayerAnim(t, 0.16, 'walk', 14);
-animFull.updatePlayerAnim(t, 0.16, 'walk', 14);
-animFull.updatePlayerAnim(t, 0.16, 'walk', 14);
-check('walk: loops back to frame 0 after 4 advances', t.animFrame === 0, 'frame=' + t.animFrame);
-animFull.updatePlayerAnim(t, 0.16, 'walk', 0); // paused: legs stop, no advance
-check('walk: paused (0px) advances nothing', t.animFrame === 0 && t.animDist === 0,
-  'frame=' + t.animFrame + ' dist=' + t.animDist);
-animFull.updatePlayerAnim(t, 0.01, 'run', 0); // state switches, frame resets to 0, no advance at 0px
-check('walk -> run switches state, frame resets to 0',
-  t.animState === 'run' && t.animFrame === 0 && t.spr.texture === TEX.player_run_0,
-  t.animState + '/' + t.animFrame + ' ' + (t.spr.texture && t.spr.texture.name));
-animFull.updatePlayerAnim(t, 0.16, 'ride', 14);
-check('ride: texture swaps to ride_1 after 14px',
-  t.animState === 'ride' && t.animFrame === 1 && t.spr.texture === TEX.player_ride_1,
-  t.animState + '/' + t.animFrame + ' ' + (t.spr.texture && t.spr.texture.name));
-animFull.updatePlayerAnim(t, 0.16, 'idle', 0); // stops -> idle restores heroFull
-check('stopping switches to idle and restores the heroFull front view',
-  t.animState === 'idle' && t.spr.texture === TEX.heroFull,
+animFull.updatePlayerAnim(t, 0.16, 'walk_side', 14, 14, 0); // +14px -> back to frame 0 (2-frame cycle)
+check('walk: next 14px advances back to frame 0', t.animFrame === 0, 'frame=' + t.animFrame);
+animFull.updatePlayerAnim(t, 0.16, 'stand_side', 0, 0, 0); // stop: legs stop, stand keeps side facing
+check('stop: state returns to stand_side, frame resets, texture is stand_side',
+  t.animState === 'stand_side' && t.animFrame === 0 && t.spr.texture === TEX.player2_stand_side,
   t.animState + ' ' + (t.spr.texture && t.spr.texture.name));
+// walk up: back view, unmirrored
+animFull.updatePlayerAnim(t, 0.16, 'walk_back', 14, 0, -14);
+check('walk up: back view, face unmirrored (+1), texture walk_back_1 after 14px',
+  t.animState === 'walk_back' && t.face.scale.x === 1 && t.spr.texture === TEX.player2_walk_back_1,
+  t.animState + ' scale.x=' + t.face.scale.x + ' ' + (t.spr.texture && t.spr.texture.name));
+animFull.updatePlayerAnim(t, 0.16, 'stand_back', 0, 0, 0); // stop facing up
+check('idle after walking up keeps back view (stand_back)',
+  t.animState === 'stand_back', t.animState);
+// walk left: side view as drawn (+1)
+animFull.updatePlayerAnim(t, 0.16, 'walk_side', 14, -14, 0);
+check('walk left: side view as drawn (face.scale.x = +1)',
+  t.animState === 'walk_side' && t.face.scale.x === 1,
+  t.animState + ' scale.x=' + t.face.scale.x);
+// walk down: front view
+animFull.updatePlayerAnim(t, 0.16, 'walk_front', 14, 0, 14);
+check('walk down: front view, face unmirrored (+1)',
+  t.animState === 'walk_front' && t.face.scale.x === 1,
+  t.animState + ' scale.x=' + t.face.scale.x);
+// sprint reuses the walk frames (run_back -> walk_back_1 after 14px)
+animFull.updatePlayerAnim(t, 0.16, 'run_back', 14, 0, -14);
+check('sprint: run_back reuses the walk back frames (walk_back_1 after 14px)',
+  t.animState === 'run_back' && t.spr.texture === TEX.player2_walk_back_1,
+  t.animState + ' ' + (t.spr.texture && t.spr.texture.name));
+// ride: old 4-frame side-view list, flip by direction
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
+check('ride: texture swaps to ride_1 after 14px, side view mirrored moving right',
+  t.animState === 'ride' && t.animFrame === 1 && t.spr.texture === TEX.player_ride_1 && t.face.scale.x === -1,
+  t.animState + '/' + t.animFrame + ' ' + (t.spr.texture && t.spr.texture.name) + ' scale.x=' + t.face.scale.x);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
+animFull.updatePlayerAnim(t, 0.16, 'ride', 14, 14, 0);
+check('ride: loops back to ride_0 after 4 advances', t.animFrame === 0 && t.spr.texture === TEX.player_ride_0,
+  'frame=' + t.animFrame + ' ' + (t.spr.texture && t.spr.texture.name));
+// faint: fall_front, flip frozen
+t.face.scale.x = -1;
+animFull.updatePlayerAnim(t, 0.16, 'fall_front', 0, 0, 0);
+check('faint: state fall_front with the lying frame, flip frozen (stays -1)',
+  t.animState === 'fall_front' && t.spr.texture === TEX.player2_fall_front && t.face.scale.x === -1,
+  t.animState + ' ' + (t.spr.texture && t.spr.texture.name) + ' scale.x=' + t.face.scale.x);
+check('faint: height stays 40px',
+  t.spr.height === 40, 'h=' + t.spr.height);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

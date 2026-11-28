@@ -79,7 +79,7 @@ check('COBA2_FRAMES lists the same 12 keys',
 check('no old v1 coba_* ASSET_FILES entries remain',
   !/coba_(stand|walk|run|ride|fall)_\d/.test(mainSrc));
 check('no run/ride states in the cô ba v2 animator',
-  !/run:|ride:/.test(mainSrc.slice(mainSrc.indexOf('var COBA2_FRAMES'), mainSrc.indexOf('var PLAYER_FRAMES'))) &&
+  !/run:|ride:/.test(mainSrc.slice(mainSrc.indexOf('var COBA2_FRAMES'), mainSrc.indexOf('var PLAYER2_FRAMES'))) &&
   stateSrc.indexOf("'run'") < 0 && stateSrc.indexOf("'ride'") < 0);
 check('COBA_STEP_PX is 14 (one walk step per ~14px traveled)',
   /var COBA_STEP_PX = 14;/.test(mainSrc));
@@ -117,10 +117,10 @@ var COBA2_FRAMES = {
 };
 var CHAR_H = 40;
 function makeAnim(TEX) {
-  var factory = new Function('TEX', 'CHAR_H', 'COBA2_FRAMES', 'COBA_STEP_PX',
+  var factory = new Function('TEX', 'CHAR_H', 'COBA2_FRAMES', 'COBA_STEP_PX', 'FACE_SMOOTH_TAU',
     facingSrc + '\n' + stateSrc + '\n' + animSrc + '\n' + applySrc +
     '\nreturn { cobaFacing: cobaFacing, cobaAnimState: cobaAnimState, updateCobaAnim: updateCobaAnim };');
-  return factory(TEX, CHAR_H, COBA2_FRAMES, 14);
+  return factory(TEX, CHAR_H, COBA2_FRAMES, 14, 0.25);
 }
 function fakeTex(name, w, h) { return { name: name, width: w, height: h }; }
 function makeNpc(TEX) {
@@ -236,6 +236,62 @@ npcFall.downUntil = 0; // down ends -> back to stand with last facing
 animFull.updateCobaAnim(npcFall, 0.2, 0, 0);
 check('fall ends: state returns to stand_side when down expires',
   npcFall.animState === 'stand_side', npcFall.animState);
+
+// ---- facing smoothing (video bug 2026-11-28) ---------------------------
+check('facing smoothing: FACE_SMOOTH_TAU is 0.25 (~0.5s effective window)',
+  /var FACE_SMOOTH_TAU = 0\.25;/.test(mainSrc));
+check('updateCobaAnim smooths the per-tick displacement into n.faceSm',
+  animSrc && animSrc.indexOf('n.faceSm') >= 0 && /Math\.exp\(-dt \/ FACE_SMOOTH_TAU\)/.test(animSrc));
+check('updateCobaAnim derives the facing/state from the smoothed vector',
+  animSrc && animSrc.indexOf('cobaAnimState(down, moving, n.faceSm.x, n.faceSm.y, n.facing)') >= 0);
+check('updateCobaAnim flips from the smoothed x',
+  animSrc && animSrc.indexOf('n.faceSm.x < -0.1') >= 0);
+check('walk steps still use the raw distance (animDist += moved)',
+  animSrc && /n\.animDist \+= moved;/.test(animSrc));
+
+// Regression: the 16:18 video showed cô ba on a north-south sidewalk
+// with the SIDE view for seconds. The per-tick online lerp step is ~1px
+// and patch bursts / turn lag make it X-dominant while the net travel is
+// north/south — the old code derived the facing from that single step.
+// Feed X-dominant per-tick steps whose NET displacement is northward:
+// the old code would stay 'side' every tick; the smoothed facing must
+// settle on 'back' (and 'front' for the southward mirror).
+function noisyNorthNpc() {
+  var n = makeNpc(TEX);
+  n.cobaSpr.texture = TEX.coba2_stand_front; n.cobaSpr.height = 40; n.cobaSpr.width = 40;
+  return n;
+}
+var npcNoisy = noisyNorthNpc();
+var sideFrames = 0;
+for (var fi = 0; fi < 60; fi++) {
+  // Alternate (2,-0.5) / (-1.5,-0.5): each tick |dx| > |dy| (X-dominant),
+  // net per 2 ticks (0.5,-1.0) — northward. 60 ticks at dt=1/60 = 1s.
+  var sx = (fi % 2 === 0) ? 2 : -1.5;
+  animFull.updateCobaAnim(npcNoisy, 1 / 60, sx, -0.5);
+  if (npcNoisy.animState === 'walk_side') sideFrames++;
+}
+check('smoothing: X-dominant jitter steps with northward net travel -> back view (not side)',
+  npcNoisy.facing === 'back' && npcNoisy.animState === 'walk_back',
+  'facing=' + npcNoisy.facing + ' state=' + npcNoisy.animState + ' sideFrames=' + sideFrames);
+var npcNoisyS = noisyNorthNpc();
+for (var fj = 0; fj < 60; fj++) {
+  var sx2 = (fj % 2 === 0) ? 2 : -1.5;
+  animFull.updateCobaAnim(npcNoisyS, 1 / 60, sx2, 0.5);
+}
+check('smoothing: X-dominant jitter steps with southward net travel -> front view',
+  npcNoisyS.facing === 'front' && npcNoisyS.animState === 'walk_front',
+  'facing=' + npcNoisyS.facing + ' state=' + npcNoisyS.animState);
+// Genuine horizontal movement must still read as side, and a real turn
+// must settle on the new view within ~0.5s (not stick forever).
+var npcTurn = noisyNorthNpc();
+for (var fk = 0; fk < 30; fk++) animFull.updateCobaAnim(npcTurn, 1 / 60, 2, 0); // east 0.5s
+check('smoothing: steady eastward steps still read as side view',
+  npcTurn.facing === 'side' && npcTurn.animState === 'walk_side',
+  'facing=' + npcTurn.facing + ' state=' + npcTurn.animState);
+for (var fl = 0; fl < 30; fl++) animFull.updateCobaAnim(npcTurn, 1 / 60, 0, -2); // then north 0.5s
+check('smoothing: after turning north the facing settles on back within 0.5s',
+  npcTurn.facing === 'back' && npcTurn.animState === 'walk_back',
+  'facing=' + npcTurn.facing + ' state=' + npcTurn.animState);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);
