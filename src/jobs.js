@@ -289,7 +289,22 @@
     if (!st) return;
     if (isOnline()) {
       var vs = vehicleState();
-      var want = vs.motorbike.owned ? 'motorbike' : (vs.bicycle.owned ? 'bicycle' : null);
+      // Nearest owned vehicle by parked spot (same rule as offline):
+      // motorbike-first ignored distance, so standing by the bicycle
+      // while owning both always sent mount('motorbike') -> server
+      // TOO_FAR, silently ignored. (Bug 2026-11-29: user could not
+      // mount the bicycle while owning the motorbike.)
+      var want = null, wantD = 1e9;
+      ['bicycle', 'motorbike'].forEach(function (id) {
+        var v = vs[id];
+        if (!v || !v.owned) return;
+        if (typeof v.x !== 'number' || typeof v.y !== 'number') {
+          if (!want) want = id; // no coords known: keep old fallback order
+          return;
+        }
+        var d = dist(st.x, st.y, v.x, v.y);
+        if (d < wantD) { wantD = d; want = id; }
+      });
       if (!want) { if (ctx.sys) ctx.sys('Bạn chưa có xe nào — mua ở Showroom trước.'); return; }
       if (ctx.sendVehicle) ctx.sendVehicle('mount', { vehicleId: want });
       return;
@@ -778,6 +793,7 @@
       pickupTaxiCustomer: pickupTaxiCustomer, dropoffTaxi: dropoffTaxi,
       toggleTaxiMode: toggleTaxiMode, getTaxiRide: getTaxiRide,
       getTaxiCustomers: taxiCustomers,
+      mountNearest: mountNearest, dismountCurrent: dismountCurrent,
     };
   }
 })();

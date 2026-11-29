@@ -1796,7 +1796,7 @@
       // Parked bicycle shows the new 3-view side frame (same 40px
       // sizing below, aspect from the texture); falls back to the old
       // texture when the new PNG has not loaded.
-      var tex = id === 'motorbike' ? (TEX[bikeType + '_side'] || TEX.motorbike) : (TEX.bikeSide || TEX.bicycle || null);
+      var tex = id === 'motorbike' ? (TEX.mbSide0 || TEX[bikeType + '_side'] || TEX.motorbike) : (TEX.bikeSide || TEX.bicycle || null);
       var spr = null;
       if (tex) {
         spr = new PIXI.Sprite(tex);
@@ -2130,8 +2130,11 @@
       if (show) {
         node.c.position.set(v.x, v.y);
         if (id === 'motorbike' && node.spr) {
+          // Parked bike must be the SAME blue scooter as the ridden one
+          // (mbSide0); the old red model made the parked bike red while
+          // the ridden bike was blue. (Bug 2026-11-29.)
           var bikeType = playerState.bikeType || 'scooter_red';
-          var tex = TEX[bikeType + '_side'] || TEX.motorbike;
+          var tex = TEX.mbSide0 || TEX[bikeType + '_side'] || TEX.motorbike;
           if (tex && node.spr.texture !== tex) {
             node.spr.texture = tex;
             node.spr.width = 44;
@@ -4567,6 +4570,22 @@
         if (!msg) return;
         if (typeof msg.cash === 'number') playerState.cash = msg.cash;
         if (typeof msg.bank === 'number') playerState.bank = msg.bank;
+        if (!msg.ok) {
+          // Failed vehicle actions used to vanish silently (mount TOO_FAR
+          // / ALREADY_RIDING showed nothing) — the player could not tell
+          // why mounting did nothing. (Bug 2026-11-29.)
+          var em = {
+            TOO_FAR: 'Xe đang đỗ ở chỗ khác — tới gần chỗ đỗ (vòng xanh) rồi bấm lại.',
+            ALREADY_RIDING: 'M đang ngồi trên xe khác rồi — xuống xe trước đã.',
+            NO_VEHICLE: 'M chưa có xe này — mua ở Showroom trước.',
+            ALREADY_OWNED: 'M đã có xe này rồi.',
+            FAINTED: 'M đang ngất — không lên xe được.',
+            INSUFFICIENT_FUNDS: 'Không đủ tiền mua xe.',
+            BAD_VEHICLE: 'Xe không hợp lệ.'
+          }[msg.error] || ('Không lên xe được' + (msg.error ? ' (' + msg.error + ')' : '') + '.');
+          appendChatLog('', '', em, true);
+          return;
+        }
         if (msg.ok && msg.action === 'status' && msg.vehicles) {
           onlineVehicles = {
             riding: msg.riding || '',
