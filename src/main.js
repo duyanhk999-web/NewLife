@@ -309,10 +309,16 @@
     // frame 0 is wired: frame 1 is misaligned (silhouette IoU 0.765,
     // wheels ~27px off, rear extends ~127px further), so cycling the
     // pair would make the bike jump; spoke rotation is invisible at
-    // 44px display width anyway. The v2 rider poses that were baked
-    // onto this canvas (rider-frames/) are NOT used — the rider is the
-    // v3 seated poses below (white t-shirt, blue jeans).
+    // 44px display width anyway. Front/back views (2026-11-29,
+    // mb_front_0 / mb_back_0) let the bike turn with the rider —
+    // before, the vehicle stayed a side view in every direction.
+    // Front/back fit by HEIGHT (43px, the side view's displayed
+    // height) in syncRideSprite, not width: a head-on scooter is
+    // narrow, and width-fitting made it 66px tall and hid the rider
+    // behind the shield (composite-tested 2026-11-29, y=-4).
     mbSide0: 'assets/urban/vehicles/mb_side_0.png',
+    mbFront0: 'assets/urban/vehicles/mb_front_0.png',
+    mbBack0: 'assets/urban/vehicles/mb_back_0.png',
     carBus: 'assets/urban/vehicles/car_bus.png',
     carTruck: 'assets/urban/vehicles/car_truck.png',
     carVendor: 'assets/urban/vehicles/car_vendor.png',
@@ -2221,18 +2227,20 @@
       return;
     }
     // Motorbike: new pixel-art blue scooter (2026-11-29,
-    // assets/urban/vehicles/mb_side_0.png, side view only, faces LEFT)
-    // + v3 seated rider poses. The vehicle has NO front/back frames:
-    // the rider changes view by direction (t.rideView) while the
-    // vehicle stays the side view, flipped for right (same as before).
-    // Display width 44px (same as the old motorbike side view):
-    // seat-to-seat fit composite-verified at this size — rider seat on
-    // the saddle, hands on the grips, feet on the pegs. Position is
-    // seat-aligned per rider view (the side seat sits +8px right of
-    // centre, front/back seats are centred): side (3, 0), down (-5, -1),
-    // up (-5, 0). Layer order (user rule): down (front view) -> vehicle
-    // ON TOP of the rider; up/side -> rider on top. Missing new PNG
-    // falls back to the old model sprites (44px side / 28px up-down),
+    // assets/urban/vehicles/mb_side_0.png, side view, faces LEFT)
+    // + v3 seated rider poses + front/back frames (2026-11-29,
+    // mb_front_0 / mb_back_0) so the bike turns with the rider:
+    // before, the vehicle stayed a side view in every direction and
+    // the composite read as "does not rotate" (user report). Per-view
+    // fit: side fits by WIDTH (44px, the long view); front/back fit
+    // by HEIGHT (43px, the side view's displayed height) — a head-on
+    // scooter is narrow (~29px wide), and width-fitting made it 66px
+    // tall and hid the rider behind the shield. Positions are
+    // composite-verified (rider 40px tall, spr y=-1, wheels on the
+    // shadow line +18): side (3, 0), front/back (0, -4). Layer order
+    // (user rule): down (front view) -> vehicle ON TOP of the rider;
+    // up/side -> rider on top. Missing new PNG falls back to the side
+    // view, then the old model sprites (44px side / 28px up-down),
     // then the old motorbike prop — the game never breaks before it
     // lands. The second vehicle frame (mb_side_1) is NOT cycled: it is
     // misaligned vs frame 0 (silhouette IoU 0.765, wheels ~27px off),
@@ -2250,25 +2258,35 @@
     }
     playerState.rideDir = dir;
     var view = dir === 'up' ? 'back' : (dir === 'down' ? 'front' : 'side');
-    var mbPos = { side: [3, 0], front: [-5, -1], back: [-5, 0] }[view];
-    var sprTex = TEX.mbSide0;
-    var mbW = 44;
+    // Per-view texture + fit (w = fit by width, h = fit by height).
+    var mbView = {
+      side:  { tex: TEX.mbSide0,  w: 44, h: 0,  pos: [3, 0] },
+      front: { tex: TEX.mbFront0, w: 0,  h: 43, pos: [0, -4] },
+      back:  { tex: TEX.mbBack0,  w: 0,  h: 43, pos: [0, -4] }
+    }[view];
+    var sprTex = (mbView && mbView.tex) || TEX.mbSide0;
+    var mbW = 44, mbH = 0, mbPos = [3, 0];
+    if (mbView && mbView.tex) { mbW = mbView.w; mbH = mbView.h; mbPos = mbView.pos; }
     if (!sprTex) {
-      // Fallback (new PNG missing): old 3-direction model sprites.
+      // Fallback (new PNGs missing): old 3-direction model sprites.
       sprTex = (dir === 'right' || dir === 'left') ? TEX[bikeType + '_side']
         : (dir === 'up' ? TEX[bikeType + '_up'] : TEX[bikeType + '_down']);
       sprTex = sprTex || TEX.motorbike;
-      mbW = (dir === 'up' || dir === 'down') ? 28 : 44;
+      mbW = (dir === 'up' || dir === 'down') ? 28 : 44; mbH = 0; mbPos = [0, dir === 'up' ? 2 : 8];
     }
     if (sprTex) {
       if (rideSpr.texture !== sprTex) rideSpr.texture = sprTex;
       rideSpr.anchor.set(0.5, 0.5);
-      rideSpr.width = mbW;
-      rideSpr.height = mbW * sprTex.height / sprTex.width;
+      if (mbH) {
+        rideSpr.height = mbH;
+        rideSpr.width = mbH * sprTex.width / sprTex.height;
+      } else {
+        rideSpr.width = mbW;
+        rideSpr.height = mbW * sprTex.height / sprTex.width;
+      }
       var scaleX = (view === 'side' && dir === 'right') ? -1 : 1;
       rideSpr.scale.x = scaleX * Math.abs(rideSpr.scale.x);
-      if (sprTex === TEX.mbSide0) rideSpr.position.set(mbPos[0], mbPos[1]);
-      else rideSpr.position.set(0, dir === 'up' ? 2 : 8);
+      rideSpr.position.set(mbPos[0], mbPos[1]);
       setRideLayerOnTop(view === 'front');
       rideSpr.visible = true;
     }
