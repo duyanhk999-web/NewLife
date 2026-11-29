@@ -423,10 +423,13 @@ check('parked bicycle is 40px wide (user fit 2026-11-29)',
 // the seat sits deeper on the saddle and the hands closer to the grips.
 // Run the REAL playerApplyFrame against a stub and lock the offset.
 var keyFnBody = extractFnBody(mainSrc, 'function playerFrameKey(state, frame, view) {');
+var keyV2FnBody = extractFnBody(mainSrc, 'function playerFrameKeyV2(state, frame) {');
 var applyFnBody = extractFnBody(mainSrc, 'function playerApplyFrame(t) {');
 check('playerApplyFrame + playerFrameKey bodies extract for simulation', !!keyFnBody && !!applyFnBody);
-var riderFactory = (keyFnBody && applyFnBody) ? new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES',
+check('playerFrameKeyV2 body extracts for simulation (v2 on-foot fallback)', !!keyV2FnBody);
+var riderFactory = (keyFnBody && keyV2FnBody && applyFnBody) ? new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES', 'PLAYER3_FRAMES',
   'function playerFrameKey(state, frame, view) {' + keyFnBody + '}\n' +
+  'function playerFrameKeyV2(state, frame) {' + keyV2FnBody + '}\n' +
   'function playerApplyFrame(t) {' + applyFnBody + '}\n' +
   'return { playerFrameKey: playerFrameKey, playerApplyFrame: playerApplyFrame };') : null;
 (function () {
@@ -448,7 +451,15 @@ var riderFactory = (keyFnBody && applyFnBody) ? new Function('TEX', 'CHAR_H', 'P
     ride: { side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' },
     rideOld: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
   };
-  var ap = riderFactory(TEX2, 40, P2F);
+  // v3 on-foot frames (2026-11-29): playerApplyFrame now resolves
+  // stand/walk/fall through PLAYER3_FRAMES (and fits the v3 fall
+  // texture by width), so the factory must provide it.
+  var P3F = {
+    stand: { front: 'player3_stand_front', side: 'player3_stand_side', back: 'player3_stand_back' },
+    walk: { front: ['player3_walk_front_0', 'player3_walk_front_1'], side: ['player3_walk_side_0', 'player3_walk_side_1'], back: ['player3_walk_back_0', 'player3_walk_back_1'] },
+    fall: { front: 'player3_fall_front' }
+  };
+  var ap = riderFactory(TEX2, 40, P2F, P3F);
   function fakeRider(state, rideView) {
     return { spr: { texture: null, width: 0, height: 0, position: { x: 0, y: -3 } }, animState: state, animFrame: 0, rideView: rideView || 'side' };
   }
@@ -469,11 +480,12 @@ var riderFactory = (keyFnBody && applyFnBody) ? new Function('TEX', 'CHAR_H', 'P
     tBack.spr.texture === TEX2.player3_ride_back);
   var tFoot = fakeRider('stand_front');
   ap.playerApplyFrame(tFoot);
-  check('rider offset restored on foot (sprite y -3)',
-    tFoot.spr.position.y === -3, 'y=' + tFoot.spr.position.y);
+  check('rider offset restored on foot (sprite y -3), v3 stand missing -> v2 stand texture',
+    tFoot.spr.position.y === -3 && tFoot.spr.texture === TEX2.player2_stand_front,
+    'y=' + tFoot.spr.position.y + ' tex=' + (tFoot.spr.texture && tFoot.spr.texture.width + 'x' + tFoot.spr.texture.height));
   // Fallback: v3 pose PNG missing -> old side-view ride frames.
   var TEX3 = { player_ride_0: TEX2.player_ride_0, player2_stand_front: TEX2.player2_stand_front };
-  var ap3 = riderFactory(TEX3, 40, P2F);
+  var ap3 = riderFactory(TEX3, 40, P2F, P3F);
   var tOld = fakeRider('ride');
   ap3.playerApplyFrame(tOld);
   check('rider falls back to the old ride frame when the v3 pose is missing',

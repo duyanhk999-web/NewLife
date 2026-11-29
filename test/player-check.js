@@ -1,8 +1,8 @@
-/* Cuộc Sống Ảo — test/player-check.js (player action frames v2, 2026-11-28)
-   The main character animates with 12 DIRECTION-AWARE frames from
-   assets/characters/player-v2/ (CHARACTER ASSET SPEC v2: stand 3 angles,
-   walk 3 angles x 2 steps, fall 3 angles; side view flipped in code),
-   mirroring the cô ba v2 animator. States are '<motion>_<view>':
+/* Cuộc Sống Ảo — test/player-check.js (player action frames v3, 2026-11-29)
+   The main character animates with 10 DIRECTION-AWARE v3 frames from
+   assets/characters/player-v3/ (stand 3 angles, walk 3 angles x 2 steps,
+   fall_front — ONE lying frame for all directions; side view flipped in
+   code), mirroring the cô ba v2 animator. States are '<motion>_<view>':
    stand/walk/run x front/side/back, plus ride (the v3 SEATED poses —
    player-v3/ride_side_clean/front/back, one frame per direction; the
    vehicle stays its side view) and fall_front (faint). Sprint reuses the
@@ -13,21 +13,29 @@
    facing (up -> back, down -> front, horizontal -> side); the flip is
    owned by the animator (side view faces left as drawn). Remote players
    whose base texture is heroFull share the same animator; other avatars
-   keep their own full-body sprite. The 12 v2 PNGs are uploaded (commit
-   c2ca409); the code must stay safe if one is missing: loadTextures is
+   keep their own full-body sprite. The 10 v3 on-foot PNGs are uploaded
+   (assets/characters/player-v3/); the 12 v2 PNGs stay loaded as the
+   fallback when a v3 PNG is missing (playerApplyFrame falls back to the
+   v2 frame for the same state; ride falls back to the old player_ride_*
+   frames). The code must stay safe if a PNG is missing: loadTextures is
    per-file try/catch (a 404 leaves TEX[k] null), makeFullBody falls back
-   to the old heroFull sprite, and the animator no-ops when there is no
-   sprite and skips null frame textures. The 8 old side-only walk/run
-   PNGs under assets/characters/player/ are orphaned (the connector
-   cannot delete files) — no code may load them anymore.
+   to the v2 stand frame, then the old heroFull sprite, and the animator
+   no-ops when there is no sprite and skips null frame textures. The 8
+   old side-only walk/run PNGs under assets/characters/player/ are
+   orphaned (the connector cannot delete files) — no code may load them
+   anymore. The v3 fall frame is a tightly cropped lying figure
+   (354x133), so it is fit by WIDTH (40px long, ~15px thick) instead of
+   the 40px height used for every other frame — height-fitting it would
+   stretch the body to ~106px long.
    This check unit-tests the CLIENT animator headless (no browser, no
    PIXI): playerFacing / playerAnimState / playerFrameKey /
-   updatePlayerAnim / playerApplyFrame are extracted from src/main.js by
-   brace matching and run with stubbed textures. It also locks the wiring:
-   12 player2_* + 4 player_ride_* ASSET_FILES entries, the buildWorld
-   spr+face hookup, the updatePlayer + updateRemotePlayers hooks (with
-   the remote lerp smoothing), the fainted fall_front restore, and the
-   left-facing flip fix.
+   playerFrameKeyV2 / updatePlayerAnim / playerApplyFrame are extracted
+   from src/main.js by brace matching and run with stubbed textures. It
+   also locks the wiring: 10 player3_* on-foot + 12 player2_* + 4
+   player_ride_* ASSET_FILES entries, the buildWorld spr+face hookup,
+   the updatePlayer + updateRemotePlayers hooks (with the remote lerp
+   smoothing), the fainted fall_front restore, and the left-facing flip
+   fix.
    Run: node test/player-check.js   (exit 0 = all PASS) */
 'use strict';
 
@@ -58,11 +66,13 @@ function extractFn(src, sig) {
 var facingSrc = extractFn(mainSrc, 'function playerFacing(dx, dy)');
 var stateSrc = extractFn(mainSrc, 'function playerAnimState(riding, fainted, sprinting, moving, dx, dy, lastFacing)');
 var keySrc = extractFn(mainSrc, 'function playerFrameKey(state, frame, view)');
+var keyV2Src = extractFn(mainSrc, 'function playerFrameKeyV2(state, frame)');
 var animSrc = extractFn(mainSrc, 'function updatePlayerAnim(t, dt, state, dist, dx, dy)');
 var applySrc = extractFn(mainSrc, 'function playerApplyFrame(t)');
 check('playerFacing exists in src/main.js', !!facingSrc);
 check('playerAnimState exists in src/main.js', !!stateSrc);
 check('playerFrameKey exists in src/main.js', !!keySrc);
+check('playerFrameKeyV2 exists in src/main.js (v2 fallback resolver)', !!keyV2Src);
 check('updatePlayerAnim exists in src/main.js', !!animSrc);
 check('playerApplyFrame exists in src/main.js', !!applySrc);
 
@@ -87,6 +97,38 @@ check('12 player2 ASSET_FILES entries (stand/walk/fall x 3 views)', found === 12
 check('all player2 entries point at assets/characters/player-v2/', badPath.length === 0, badPath.join(', '));
 check('PLAYER2_FRAMES lists the same 12 keys',
   v2keys.every(function (k) { return mainSrc.indexOf("'" + k + "'") >= 0; }));
+// v3 on-foot frames (2026-11-29): 9 stand/walk + 1 fall, all in
+// assets/characters/player-v3/; the v2 table above stays as fallback.
+var v3keys = [
+  'player3_stand_front', 'player3_stand_side', 'player3_stand_back',
+  'player3_walk_front_0', 'player3_walk_front_1',
+  'player3_walk_side_0', 'player3_walk_side_1',
+  'player3_walk_back_0', 'player3_walk_back_1',
+  'player3_fall_front'
+];
+var v3found2 = 0, v3bad2 = [];
+v3keys.forEach(function (key) {
+  var m = mainSrc.match(new RegExp(key + ":\\s*'([^']+)'"));
+  if (m) {
+    v3found2++;
+    var want = 'assets/characters/player-v3/' + key.slice('player3_'.length) + '.png';
+    if (m[1] !== want) v3bad2.push(m[1] + ' != ' + want);
+  }
+});
+check('10 player3 on-foot ASSET_FILES entries (stand/walk x 3 views + fall_front)', v3found2 === 10, 'found=' + v3found2);
+check('all player3 on-foot entries point at assets/characters/player-v3/', v3bad2.length === 0, v3bad2.join(', '));
+check('PLAYER3_FRAMES lists the same 10 keys (fall is front-only)',
+  v3keys.every(function (k) { return mainSrc.indexOf("'" + k + "'") >= 0; }) &&
+  /fall: \{ front: 'player3_fall_front' \}/.test(mainSrc));
+check('playerFrameKey resolves on-foot states from PLAYER3_FRAMES',
+  keySrc && keySrc.indexOf('PLAYER3_FRAMES.fall.front') >= 0 &&
+  keySrc.indexOf('PLAYER3_FRAMES.stand[parts[1]]') >= 0 &&
+  keySrc.indexOf('PLAYER3_FRAMES.walk[parts[1]][frame % 2]') >= 0);
+check('playerApplyFrame falls back to the v2 frame when a v3 on-foot PNG is missing',
+  applySrc && applySrc.indexOf('playerFrameKeyV2(t.animState, t.animFrame)') >= 0);
+check('playerApplyFrame fits the v3 fall texture by width (354x133 would stretch to ~106px by height)',
+  applySrc && applySrc.indexOf('tex === TEX[PLAYER3_FRAMES.fall.front]') >= 0 &&
+  applySrc.indexOf('t.spr.width = CHAR_H;') >= 0);
 var rideFound = 0;
 for (var ri = 0; ri < 4; ri++) {
   if (new RegExp("player_ride_" + ri + ":\\s*'assets/characters/player/ride_" + ri + "\\.png'").test(mainSrc)) rideFound++;
@@ -118,14 +160,14 @@ check('PLAYER_RUN_SPEED is 240 (walk 180, sprint 300)',
 check('buildWorld hooks playerAnim.spr + .face from the player face sprite',
   /playerAnim\.spr = \(pFace\.children/.test(mainSrc) &&
   /playerAnim\.face = pFace;/.test(mainSrc));
-check('local player base texture is the v2 stand frame (heroFull fallback)',
-  /player = makeFullBody\(TEX\.player2_stand_front \|\| TEX\.heroFull, playerState\.name\);/.test(mainSrc));
+check('local player base texture is the v3 stand frame (v2, then heroFull fallback)',
+  /player = makeFullBody\(TEX\.player3_stand_front \|\| TEX\.player2_stand_front \|\| TEX\.heroFull, playerState\.name\);/.test(mainSrc));
 check('updatePlayer drives the animator (riding/fainted/sprint/moving/dx/dy/facing) + distance',
   /playerAnimState\(!!currentRidingId\(\), playerState\.isFainted, sprinting, len > 0\.1, input\.dx, input\.dy, playerAnim\.facing\)/.test(mainSrc) &&
   /var pMoved = Math\.hypot\(playerState\.x - ox, playerState\.y - oy\);/.test(mainSrc) &&
   mainSrc.indexOf('updatePlayerAnim(playerAnim, dt, pState, pMoved, input.dx, input.dy)') >= 0);
 check('fainted branch restores the fall_front frame (not heroFull)',
-  /Fainted: the v2 fall frame \(fall_front\)/.test(mainSrc) &&
+  /Fainted: the v3 fall frame \(fall_front\)/.test(mainSrc) &&
   mainSrc.indexOf("playerAnim.animState = 'fall_front'; playerAnim.animFrame = 0; playerAnim.animDist = 0;") >= 0);
 
 // ---- wiring: flip (left-facing art, owned by the animator) --------------
@@ -140,8 +182,8 @@ check('animator never flips the sprite itself (face flip only)',
 check('createRemotePlayer gives hero/citizen avatars a playerAnim copy with face + facing',
   /entry\.playerAnim = \(entry\.avatar === 'hero' \|\| entry\.avatar === 'citizen'\)/.test(mainSrc) &&
   /animState: 'stand_front', animFrame: 0, animDist: 0, facing: 'front'/.test(mainSrc));
-check('fullTexFor gives hero/citizen remotes the v2 stand frame (heroFull fallback)',
-  /TEX\.player2_stand_front \|\| TEX\.heroFull/.test(mainSrc));
+check('fullTexFor gives hero/citizen remotes the v3 stand frame (v2, then heroFull fallback)',
+  /TEX\.player3_stand_front \|\| TEX\.player2_stand_front \|\| TEX\.heroFull/.test(mainSrc));
 check('updateRemotePlayers smooths the lerp displacement for the facing (FACE_SMOOTH_TAU)',
   /r\.faceSm\.x \+= \(mdx - r\.faceSm\.x\) \* ra;/.test(mainSrc) &&
   /Math\.exp\(-dt \/ FACE_SMOOTH_TAU\)/.test(mainSrc) &&
@@ -160,13 +202,22 @@ var PLAYER2_FRAMES = {
   ride: { side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' },
   rideOld: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
 };
+var PLAYER3_FRAMES = {
+  stand: { front: 'player3_stand_front', side: 'player3_stand_side', back: 'player3_stand_back' },
+  walk: {
+    front: ['player3_walk_front_0', 'player3_walk_front_1'],
+    side: ['player3_walk_side_0', 'player3_walk_side_1'],
+    back: ['player3_walk_back_0', 'player3_walk_back_1']
+  },
+  fall: { front: 'player3_fall_front' }
+};
 var PLAYER_STEP_PX = 14;
 var CHAR_H = 40;
 function makeAnim(TEX) {
-  var factory = new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES', 'PLAYER_STEP_PX',
-    facingSrc + '\n' + stateSrc + '\n' + keySrc + '\n' + animSrc + '\n' + applySrc +
-    '\nreturn { playerFacing: playerFacing, playerAnimState: playerAnimState, playerFrameKey: playerFrameKey, updatePlayerAnim: updatePlayerAnim };');
-  return factory(TEX, CHAR_H, PLAYER2_FRAMES, PLAYER_STEP_PX);
+  var factory = new Function('TEX', 'CHAR_H', 'PLAYER2_FRAMES', 'PLAYER3_FRAMES', 'PLAYER_STEP_PX',
+    facingSrc + '\n' + stateSrc + '\n' + keySrc + '\n' + keyV2Src + '\n' + animSrc + '\n' + applySrc +
+    '\nreturn { playerFacing: playerFacing, playerAnimState: playerAnimState, playerFrameKey: playerFrameKey, playerFrameKeyV2: playerFrameKeyV2, updatePlayerAnim: updatePlayerAnim };');
+  return factory(TEX, CHAR_H, PLAYER2_FRAMES, PLAYER3_FRAMES, PLAYER_STEP_PX);
 }
 function fakeTex(name, w, h) { return { name: name, width: w, height: h }; }
 function makeT() {
@@ -211,23 +262,27 @@ check('state: idle keeps last facing -> stand_<facing>',
 check('state: sprinting but not moving -> stand (no run while idle)',
   anim.playerAnimState(false, false, true, false, 0, 0, 'side') === 'stand_side');
 
-// frame-key resolution
-check('key: stand_front/side/back resolve to the stand frames',
-  anim.playerFrameKey('stand_front', 0) === 'player2_stand_front' &&
-  anim.playerFrameKey('stand_side', 0) === 'player2_stand_side' &&
-  anim.playerFrameKey('stand_back', 0) === 'player2_stand_back');
-check('key: walk_side 0/1 resolve to the walk side frames',
-  anim.playerFrameKey('walk_side', 0) === 'player2_walk_side_0' &&
-  anim.playerFrameKey('walk_side', 1) === 'player2_walk_side_1');
-check('key: run_back shares the walk back frames (no run row)',
-  anim.playerFrameKey('run_back', 0) === 'player2_walk_back_0' &&
-  anim.playerFrameKey('run_back', 1) === 'player2_walk_back_1');
+// frame-key resolution (v3 on-foot)
+check('key: stand_front/side/back resolve to the v3 stand frames',
+  anim.playerFrameKey('stand_front', 0) === 'player3_stand_front' &&
+  anim.playerFrameKey('stand_side', 0) === 'player3_stand_side' &&
+  anim.playerFrameKey('stand_back', 0) === 'player3_stand_back');
+check('key: walk_side 0/1 resolve to the v3 walk side frames',
+  anim.playerFrameKey('walk_side', 0) === 'player3_walk_side_0' &&
+  anim.playerFrameKey('walk_side', 1) === 'player3_walk_side_1');
+check('key: run_back shares the v3 walk back frames (no run row)',
+  anim.playerFrameKey('run_back', 0) === 'player3_walk_back_0' &&
+  anim.playerFrameKey('run_back', 1) === 'player3_walk_back_1');
 check('key: ride resolves per view (default side, front, back)',
   anim.playerFrameKey('ride', 0) === 'player3_ride_side_clean' &&
   anim.playerFrameKey('ride', 0, 'front') === 'player3_ride_front' &&
   anim.playerFrameKey('ride', 0, 'back') === 'player3_ride_back');
-check('key: fall_front resolves to the fall front frame',
-  anim.playerFrameKey('fall_front', 0) === 'player2_fall_front');
+check('key: fall_front resolves to the v3 fall front frame',
+  anim.playerFrameKey('fall_front', 0) === 'player3_fall_front');
+check('keyV2: stand/walk/fall resolve to the v2 frames (fallback)',
+  anim.playerFrameKeyV2('stand_side', 0) === 'player2_stand_side' &&
+  anim.playerFrameKeyV2('walk_back', 1) === 'player2_walk_back_1' &&
+  anim.playerFrameKeyV2('fall_front', 0) === 'player2_fall_front');
 
 // no sprite (M0 fallback, PNGs not uploaded yet): no-op, no throw
 var tNoSpr = makeT(); tNoSpr.spr = null;
@@ -248,13 +303,14 @@ check('animator with all textures null is a no-op, no throw', !threw && tNull.sp
 // textures present: distance-based walk, flip, height
 var TEX = { heroFull: fakeTex('heroFull', 100, 200) };
 v2keys.forEach(function (k) { TEX[k] = fakeTex(k, 880, 870); });
+v3keys.forEach(function (k) { TEX[k] = fakeTex(k, k === 'player3_fall_front' ? 354 : 142, k === 'player3_fall_front' ? 133 : 262); });
 for (var ri2 = 0; ri2 < 4; ri2++) TEX['player_ride_' + ri2] = fakeTex('player_ride_' + ri2, 280, 280);
 ['player3_ride_side_clean', 'player3_ride_front', 'player3_ride_back'].forEach(function (k) {
   TEX[k] = fakeTex(k, 228, 431);
 });
 var animFull = makeAnim(TEX);
 var t = makeT();
-t.spr.texture = TEX.player2_stand_front; t.spr.height = 40; t.spr.width = 40;
+t.spr.texture = TEX.player3_stand_front; t.spr.height = 40; t.spr.width = 40;
 animFull.updatePlayerAnim(t, 0.16, 'walk_side', 7, 7, 0); // 7px < step 14px: no advance yet
 check('walk: 7px traveled stays on frame 0', t.animState === 'walk_side' && t.animFrame === 0,
   t.animState + '/' + t.animFrame);
@@ -263,19 +319,19 @@ check('walk: moving right mirrors the side view (face.scale.x = -1)',
 animFull.updatePlayerAnim(t, 0.16, 'walk_side', 7, 7, 0); // +7px = 14px total -> step
 check('walk: 14px total advances one frame', t.animFrame === 1,
   'frame=' + t.animFrame);
-check('walk: texture swaps to walk_side_1, height stays 40px',
-  t.spr.texture === TEX.player2_walk_side_1 && t.spr.height === 40,
+check('walk: texture swaps to v3 walk_side_1, height stays 40px',
+  t.spr.texture === TEX.player3_walk_side_1 && t.spr.height === 40,
   (t.spr.texture && t.spr.texture.name) + ' h=' + t.spr.height);
 animFull.updatePlayerAnim(t, 0.16, 'walk_side', 14, 14, 0); // +14px -> back to frame 0 (2-frame cycle)
 check('walk: next 14px advances back to frame 0', t.animFrame === 0, 'frame=' + t.animFrame);
 animFull.updatePlayerAnim(t, 0.16, 'stand_side', 0, 0, 0); // stop: legs stop, stand keeps side facing
-check('stop: state returns to stand_side, frame resets, texture is stand_side',
-  t.animState === 'stand_side' && t.animFrame === 0 && t.spr.texture === TEX.player2_stand_side,
+check('stop: state returns to stand_side, frame resets, texture is v3 stand_side',
+  t.animState === 'stand_side' && t.animFrame === 0 && t.spr.texture === TEX.player3_stand_side,
   t.animState + ' ' + (t.spr.texture && t.spr.texture.name));
 // walk up: back view, unmirrored
 animFull.updatePlayerAnim(t, 0.16, 'walk_back', 14, 0, -14);
-check('walk up: back view, face unmirrored (+1), texture walk_back_1 after 14px',
-  t.animState === 'walk_back' && t.face.scale.x === 1 && t.spr.texture === TEX.player2_walk_back_1,
+check('walk up: back view, face unmirrored (+1), texture v3 walk_back_1 after 14px',
+  t.animState === 'walk_back' && t.face.scale.x === 1 && t.spr.texture === TEX.player3_walk_back_1,
   t.animState + ' scale.x=' + t.face.scale.x + ' ' + (t.spr.texture && t.spr.texture.name));
 animFull.updatePlayerAnim(t, 0.16, 'stand_back', 0, 0, 0); // stop facing up
 check('idle after walking up keeps back view (stand_back)',
@@ -290,10 +346,10 @@ animFull.updatePlayerAnim(t, 0.16, 'walk_front', 14, 0, 14);
 check('walk down: front view, face unmirrored (+1)',
   t.animState === 'walk_front' && t.face.scale.x === 1,
   t.animState + ' scale.x=' + t.face.scale.x);
-// sprint reuses the walk frames (run_back -> walk_back_1 after 14px)
+// sprint reuses the walk frames (run_back -> v3 walk_back_1 after 14px)
 animFull.updatePlayerAnim(t, 0.16, 'run_back', 14, 0, -14);
-check('sprint: run_back reuses the walk back frames (walk_back_1 after 14px)',
-  t.animState === 'run_back' && t.spr.texture === TEX.player2_walk_back_1,
+check('sprint: run_back reuses the v3 walk back frames (walk_back_1 after 14px)',
+  t.animState === 'run_back' && t.spr.texture === TEX.player3_walk_back_1,
   t.animState + ' ' + (t.spr.texture && t.spr.texture.name));
 // ride: v3 seated poses, one frame per direction (cycle length 1),
 // view follows the dominant movement axis, persists while stopped
@@ -330,14 +386,30 @@ animNoV3.updatePlayerAnim(tNoV3, 0.16, 'ride', 14, 14, 0);
 check('ride fallback: v3 pose missing -> old player_ride_0 texture, no throw',
   tNoV3.animState === 'ride' && tNoV3.spr.texture === TEXnoV3.player_ride_0,
   tNoV3.animState + ' ' + (tNoV3.spr.texture && tNoV3.spr.texture.name));
+// on-foot fallback: v3 on-foot PNGs missing -> v2 frames for the same state
+var tNoV3b = makeT();
+tNoV3b.spr.texture = TEXnoV3.player2_stand_front; tNoV3b.spr.height = 40; tNoV3b.spr.width = 40;
+animNoV3.updatePlayerAnim(tNoV3b, 0.16, 'walk_side', 14, 14, 0);
+check('on-foot fallback: v3 walk missing -> v2 walk_side_1 texture, height stays 40px, no throw',
+  tNoV3b.animState === 'walk_side' && tNoV3b.spr.texture === TEXnoV3.player2_walk_side_1 && tNoV3b.spr.height === 40,
+  tNoV3b.animState + ' ' + (tNoV3b.spr.texture && tNoV3b.spr.texture.name) + ' h=' + tNoV3b.spr.height);
+animNoV3.updatePlayerAnim(tNoV3b, 0.16, 'stand_side', 0, 0, 0);
+check('on-foot fallback: v3 stand missing -> v2 stand_side texture',
+  tNoV3b.animState === 'stand_side' && tNoV3b.spr.texture === TEXnoV3.player2_stand_side,
+  tNoV3b.animState + ' ' + (tNoV3b.spr.texture && tNoV3b.spr.texture.name));
+animNoV3.updatePlayerAnim(tNoV3b, 0.16, 'fall_front', 0, 0, 0);
+check('on-foot fallback: v3 fall missing -> v2 fall_front texture, height-fit (near-square canvas)',
+  tNoV3b.animState === 'fall_front' && tNoV3b.spr.texture === TEXnoV3.player2_fall_front && tNoV3b.spr.height === 40,
+  tNoV3b.animState + ' ' + (tNoV3b.spr.texture && tNoV3b.spr.texture.name) + ' h=' + tNoV3b.spr.height);
 // faint: fall_front, flip frozen
 t.face.scale.x = -1;
 animFull.updatePlayerAnim(t, 0.16, 'fall_front', 0, 0, 0);
-check('faint: state fall_front with the lying frame, flip frozen (stays -1)',
-  t.animState === 'fall_front' && t.spr.texture === TEX.player2_fall_front && t.face.scale.x === -1,
+check('faint: state fall_front with the v3 lying frame, flip frozen (stays -1)',
+  t.animState === 'fall_front' && t.spr.texture === TEX.player3_fall_front && t.face.scale.x === -1,
   t.animState + ' ' + (t.spr.texture && t.spr.texture.name) + ' scale.x=' + t.face.scale.x);
-check('faint: height stays 40px',
-  t.spr.height === 40, 'h=' + t.spr.height);
+check('faint: v3 fall is fit by width (40px long, ~15px thick — not 106px wide)',
+  t.spr.width === 40 && t.spr.height > 14 && t.spr.height < 16,
+  'w=' + t.spr.width + ' h=' + t.spr.height);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

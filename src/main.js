@@ -373,6 +373,24 @@
     player2_fall_front: 'assets/characters/player-v2/fall_front.png',
     player2_fall_side: 'assets/characters/player-v2/fall_side.png',
     player2_fall_back: 'assets/characters/player-v2/fall_back.png',
+    // Player action frames v3 (2026-11-29, user-supplied — SUPERSEDES
+    // player-v2): young man, black hair, WHITE t-shirt, BLUE jeans,
+    // black sneakers. 9 on-foot frames (stand 3 angles, walk 3 angles
+    // x 2 steps; common canvas 142x262, feet on one baseline) + 1 fall
+    // frame (fall_front, 354x133, lying face-down — the single frame
+    // for ALL directions; no 3-angle fall set was supplied). The v2
+    // frames above stay loaded as the fallback when a v3 PNG is missing
+    // (playerApplyFrame). Ride poses are player3_ride_* below.
+    player3_stand_front: 'assets/characters/player-v3/stand_front.png',
+    player3_stand_side: 'assets/characters/player-v3/stand_side.png',
+    player3_stand_back: 'assets/characters/player-v3/stand_back.png',
+    player3_walk_front_0: 'assets/characters/player-v3/walk_front_0.png',
+    player3_walk_front_1: 'assets/characters/player-v3/walk_front_1.png',
+    player3_walk_side_0: 'assets/characters/player-v3/walk_side_0.png',
+    player3_walk_side_1: 'assets/characters/player-v3/walk_side_1.png',
+    player3_walk_back_0: 'assets/characters/player-v3/walk_back_0.png',
+    player3_walk_back_1: 'assets/characters/player-v3/walk_back_1.png',
+    player3_fall_front: 'assets/characters/player-v3/fall_front.png',
     player_ride_0: 'assets/characters/player/ride_0.png',
     player_ride_1: 'assets/characters/player/ride_1.png',
     player_ride_2: 'assets/characters/player/ride_2.png',
@@ -705,7 +723,10 @@
   // when the player pauses. The frames load like every other texture
   // (per-file try/catch in loadTextures): a 404 leaves TEX[k] null and
   // the animator keeps the current texture, so this code is safe even if
-  // a PNG is missing.
+  // a PNG is missing. On-foot states (stand/walk/fall) resolve through
+  // PLAYER3_FRAMES below (v3, 2026-11-29); this v2 table is the
+  // fallback when a v3 PNG is missing (playerApplyFrame) and still
+  // owns the ride poses' fallback list (rideOld).
   var PLAYER2_FRAMES = {
     stand: { front: 'player2_stand_front', side: 'player2_stand_side', back: 'player2_stand_back' },
     walk: {
@@ -723,6 +744,21 @@
     // length is 1 — see updatePlayerAnim.
     ride: { side: 'player3_ride_side_clean', front: 'player3_ride_front', back: 'player3_ride_back' },
     rideOld: ['player_ride_0', 'player_ride_1', 'player_ride_2', 'player_ride_3']
+  };
+  // Player action frames v3 (2026-11-29): the on-foot identity —
+  // white t-shirt, blue jeans, black sneakers. Same shape as the v2
+  // table (stand/walk per view, 2-step walk lists); fall is a single
+  // front frame used for ALL directions (no 3-angle fall set was
+  // supplied — the user sent one lying face-down frame). The v2 table
+  // above stays as the fallback when a v3 PNG is missing.
+  var PLAYER3_FRAMES = {
+    stand: { front: 'player3_stand_front', side: 'player3_stand_side', back: 'player3_stand_back' },
+    walk: {
+      front: ['player3_walk_front_0', 'player3_walk_front_1'],
+      side: ['player3_walk_side_0', 'player3_walk_side_1'],
+      back: ['player3_walk_back_0', 'player3_walk_back_1']
+    },
+    fall: { front: 'player3_fall_front' }
   };
   var PLAYER_STEP_PX = 14; // distance-based stepping: one frame per ~14px traveled
   var PLAYER_RUN_SPEED = 240; // px/s: remotes faster than this are sprinting (walk 180, sprint 300)
@@ -747,11 +783,22 @@
   // walk/run share the walk frame lists (sprint reuses them); ride uses
   // the v3 seated pose for the ride view (side/front/back, one frame per
   // direction — `view` comes from t.rideView, default side); fall is
-  // always the front frame.
+  // always the front frame. On-foot states resolve from PLAYER3_FRAMES
+  // (v3); the v2 equivalent comes from playerFrameKeyV2 (fallback).
   function playerFrameKey(state, frame, view) {
     if (state === 'ride') return PLAYER2_FRAMES.ride[view || 'side'];
-    if (state === 'fall_front') return PLAYER2_FRAMES.fall.front;
+    if (state === 'fall_front') return PLAYER3_FRAMES.fall.front;
     var parts = state.split('_'); // e.g. ['walk', 'side'] or ['stand', 'front']
+    if (parts[0] === 'stand') return PLAYER3_FRAMES.stand[parts[1]];
+    return PLAYER3_FRAMES.walk[parts[1]][frame % 2];
+  }
+  // Resolve a state to its v2 texture key — the fallback when a v3
+  // on-foot PNG is missing (playerApplyFrame). Same shape as
+  // playerFrameKey, but against the v2 table (extracted by
+  // test/player-check.js alongside playerFrameKey).
+  function playerFrameKeyV2(state, frame) {
+    if (state === 'fall_front') return PLAYER2_FRAMES.fall.front;
+    var parts = state.split('_');
     if (parts[0] === 'stand') return PLAYER2_FRAMES.stand[parts[1]];
     return PLAYER2_FRAMES.walk[parts[1]][frame % 2];
   }
@@ -831,13 +878,30 @@
     if (!tex && t.animState === 'ride' && PLAYER2_FRAMES.rideOld) {
       tex = TEX[PLAYER2_FRAMES.rideOld[t.animFrame % PLAYER2_FRAMES.rideOld.length]];
     }
+    // On-foot fallback: a missing v3 stand/walk/fall PNG falls back to
+    // the v2 frame for the same state instead of freezing the player on
+    // the previous texture.
+    if (!tex && t.animState !== 'ride') {
+      tex = TEX[playerFrameKeyV2(t.animState, t.animFrame)];
+    }
     if (!tex) return;
     if (t.spr.texture !== tex) t.spr.texture = tex;
     // Frames are near-square canvases (same pipeline as cô ba v2):
     // re-apply the 40px world height so the swap never changes the
-    // rendered size (same rule as cobaApplyFrame).
-    t.spr.height = CHAR_H;
-    t.spr.width = CHAR_H * tex.width / tex.height;
+    // rendered size (same rule as cobaApplyFrame). EXCEPT the v3 fall
+    // texture itself: it is a tightly cropped lying figure (354x133),
+    // so height-fitting would stretch it to ~106px long — 2.7x the
+    // body. A lying body is as long as it is tall, so fit the v3 fall
+    // by WIDTH (40px long, ~15px thick) instead. (The branch tests the
+    // applied texture, not the requested key: a missing v3 fall falls
+    // back to the near-square v2 canvas, which height-fits normally.)
+    if (tex === TEX[PLAYER3_FRAMES.fall.front]) {
+      t.spr.width = CHAR_H;
+      t.spr.height = CHAR_H * tex.height / tex.width;
+    } else {
+      t.spr.height = CHAR_H;
+      t.spr.width = CHAR_H * tex.width / tex.height;
+    }
   }
   var TALK_LINES = [
     'Chào bạn! Thành phố hôm nay đông vui lắm.',
@@ -1482,11 +1546,12 @@
   function signalNow() { return Date.now() + (netMode === 'online' ? serverClockOffset : 0); }
   // Full-body texture for the in-world character (transparent *-full.png).
   function fullTexFor(avatarKey) {
-    // Hero/citizen remotes animate with the v2 frames (playerAnim starts
-    // at stand_front), so their base texture is the v2 stand frame — with
-    // the old heroFull as fallback while the PNGs are missing.
+    // Hero/citizen remotes animate with the v3 frames (playerAnim starts
+    // at stand_front), so their base texture is the v3 stand frame —
+    // with the v2 frame, then the old heroFull, as fallback while the
+    // PNGs are missing.
     if (avatarKey === 'hero' || avatarKey === 'citizen') {
-      return TEX.player2_stand_front || TEX.heroFull || null;
+      return TEX.player3_stand_front || TEX.player2_stand_front || TEX.heroFull || null;
     }
     var k = FULL_TEX[avatarKey] || 'heroFull';
     return TEX[k] || null;
@@ -1898,7 +1963,7 @@
     // player (M2: full-body hero sprite + shadow; M0 code-drawn person as fallback)
     // Base texture is the v2 stand frame (playerAnim starts at stand_front);
     // heroFull is the fallback while the PNGs are missing.
-    player = makeFullBody(TEX.player2_stand_front || TEX.heroFull, playerState.name);
+    player = makeFullBody(TEX.player3_stand_front || TEX.player2_stand_front || TEX.heroFull, playerState.name);
     // Player action frames (2026-11-28): the inner sprite (null when the
     // M0 fallback drew instead — then the animator is a no-op).
     var pFace = (player.userData && player.userData.face) || player;
@@ -3113,7 +3178,7 @@
       if (netMode !== 'online') offlineSurvival(dt);
       var face = (player.userData && player.userData.face) || player;
       face.scale.y = 1;
-      // Fainted: the v2 fall frame (fall_front) — the player now HAS fall
+      // Fainted: the v3 fall frame (fall_front) — the player now HAS fall
       // frames, so a side walk frame never freezes mid-stride. The flip
       // stays frozen with the pose (updatePlayerAnim skips it while fainted).
       if (playerAnim.animState !== 'fall_front') {
