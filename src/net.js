@@ -14,6 +14,7 @@
                          'cancelled'|'done', victimId?, at} (ambulance run)
      onChatMessage(msg)  {fromId, fromName, channel, text, targetId, at}
      onChatError(err)    {error}
+     onReportResult(msg) Wave 1 item 4 {ok, at} (server ack for a report)
      onInteractError(err){error, action?}
      onRevived(msg)      {byId, byName, targetId}
      onWorldTime(minutes)
@@ -188,6 +189,15 @@
       catch (e) { return false; }
     },
 
+    // Wave 1 item 4 (SRS §9.1/§9.5): report a player to the server log.
+    // {targetId, targetName, text} — text is the reported player's last
+    // chat line when the client has one.
+    sendReport: function (msg) {
+      if (!this.connected || !this.room) return false;
+      try { this.room.send('report', msg || {}); return true; }
+      catch (e) { return false; }
+    },
+
     sendInteract: function (targetId, action, extra) {
       if (!this.connected || !this.room) return false;
       var msg = { targetId: targetId, action: action };
@@ -337,6 +347,8 @@
       // --- server -> client messages ---
       room.onMessage('chat', function (msg) { self._call('onChatMessage', msg); });
       room.onMessage('chat_error', function (msg) { self._call('onChatError', msg); });
+      // Wave 1 item 4 (SRS §9.1/§9.5): server ack for a player report.
+      room.onMessage('report_result', function (msg) { self._call('onReportResult', msg); });
       room.onMessage('interact_error', function (msg) { self._call('onInteractError', msg); });
       room.onMessage('revived', function (msg) { self._call('onRevived', msg); });
       room.onMessage('econ_result', function (msg) { self._call('onEconResult', msg); });

@@ -44,6 +44,7 @@ defineTypes(PlayerState, {
   orderPickupX: 'number',
   orderPickupY: 'number',
   orderPickupName: 'string',
+  orderPickupId: 'string',
   chatBubble: 'string',
   chatBubbleUntil: 'number', // ms epoch; bubble shows until then
   avatar: 'string', // 'shipper' | 'bread' | 'taxi' | 'police' | 'thug' | 'student' | 'hero' | ...

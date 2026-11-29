@@ -62,6 +62,8 @@ async function main() {
   const jobResultsA = [], jobResultsB = [], npcTalksA = [], revivedMsgs = [], faintAlerts = [];
   // M4 message collectors.
   const vehicleResultsA = [], taxiResultsA = [], motelResultsA = [], econResultsA = [], econResultsB = [], faintedMsgs = [];
+  // Wave 1 message collectors.
+  const chatErrorsA = [], reportResultsA = [];
   // Traffic accident collector (2026-11-28).
   const accidentMsgs = [];
   // Bot 1+2 ambulance collector (picked_up / arrived / cancelled / done).
@@ -241,6 +243,8 @@ async function main() {
     roomA.onMessage('vehicle_result', (m) => vehicleResultsA.push(m));
     roomA.onMessage('taxi_result', (m) => taxiResultsA.push(m));
     roomA.onMessage('motel_result', (m) => motelResultsA.push(m));
+    roomA.onMessage('chat_error', (m) => chatErrorsA.push(m)); // Wave 1
+    roomA.onMessage('report_result', (m) => reportResultsA.push(m)); // Wave 1
     roomA.onMessage('fainted', (m) => faintedMsgs.push(m));
     roomB.onMessage('fainted', (m) => faintedMsgs.push(m));
     roomA.onMessage('accident', (m) => accidentMsgs.push(m));
@@ -809,6 +813,228 @@ async function main() {
     } else {
       check('M4 taxi pickup NPC customer', false, taxiDetail);
       check('M4 taxi NPC ride auto-completes at destination, fare >= 5000 paid', false, taxiDetail);
+    }
+
+    // ---- Wave 1 item 2: taxi min-trip (600px) + impossible-speed guard ----
+    // A is still taxi_driver on the motorbike with taxiMode on from the
+    // ride above. Each sub-test picks up a fresh NPC customer.
+    const waitTaxiCustomer = () => waitFor(() => {
+      if (!roomA.state || !roomA.state.npcs) return false;
+      let found = false;
+      roomA.state.npcs.forEach((n) => { if (n.type === 'taxi_customer') found = true; });
+      return found;
+    }, 10000);
+    const pickupNpcCustomer = async () => {
+      let cust = null;
+      roomA.state.npcs.forEach((n) => { if (n.type === 'taxi_customer' && !cust) cust = n; });
+      if (!cust) return null;
+      await testSet(roomA, { x: cust.x + 50, y: cust.y });
+      taxiResultsA.length = 0;
+      roomA.send('taxi', { action: 'pickup', npcId: cust.id });
+      const ok = await waitForMsg(taxiResultsA,
+        (m) => m.ok && m.action === 'pickup' && m.npcId === cust.id);
+      if (!ok) return null;
+      return taxiResultsA.find((m) => m.ok && m.action === 'pickup');
+    };
+    // 2a. Short trip: pick up and drop off without moving — straight-line
+    // pickup->dropoff ~0px < 600px -> fare 0 (MIN_TRIP), ride completes.
+    if (await waitTaxiCustomer()) {
+      const pkShort = await pickupNpcCustomer();
+      if (pkShort) {
+        const cashShort0 = (statePlayer(roomB, roomA.sessionId) || {}).cash || 0;
+        taxiResultsA.length = 0;
+        roomA.send('taxi', { action: 'dropoff' });
+        const dropShort = await waitForMsg(taxiResultsA, (m) => m.ok && m.action === 'dropoff', 5000);
+        const dropShortMsg = taxiResultsA.find((m) => m.ok && m.action === 'dropoff');
+        await sleep(300);
+        const pShort = statePlayer(roomB, roomA.sessionId);
+        check('W1 taxi short trip (<600px) pays 0, MIN_TRIP, ride completes',
+          dropShort && dropShortMsg && dropShortMsg.fare === 0 && dropShortMsg.reason === 'MIN_TRIP'
+            && pShort && pShort.cash === cashShort0,
+          dropShortMsg ? `fare=${dropShortMsg.fare} reason=${dropShortMsg.reason} dist=${dropShortMsg.distancePx}` : 'no dropoff');
+      } else check('W1 taxi short trip (<600px) pays 0, MIN_TRIP, ride completes', false, 'no pickup');
+    } else check('W1 taxi short trip (<600px) pays 0, MIN_TRIP, ride completes', false, 'no customer');
+    // 2b. Normal trip: drive toward the destination with real moves for
+    // up to 8 s, then drop off — straight-line > 600px at legal speed ->
+    // the normal fare (>= 5000) is paid.
+    if (await waitTaxiCustomer()) {
+      const pkNorm = await pickupNpcCustomer();
+      if (pkNorm) {
+        const cashNorm0 = (statePlayer(roomB, roomA.sessionId) || {}).cash || 0;
+        let seqN = 5000;
+        const driveUntil = Date.now() + 8000;
+        let stuckAtN = null, stuckPosN = null;
+        while (Date.now() < driveUntil) {
+          const p = statePlayer(roomA, roomA.sessionId);
+          if (!p) break;
+          if (taxiResultsA.some((m) => m.ok && m.action === 'dropoff')) break; // auto-completed
+          const dx = pkNorm.destX - p.x, dy = pkNorm.destY - p.y;
+          const d = Math.hypot(dx, dy);
+          if (d <= 80) break;
+          if (stuckPosN && Math.hypot(p.x - stuckPosN.x, p.y - stuckPosN.y) < 5) {
+            if (Date.now() - stuckAtN > 2000) {
+              await testSet(roomA, { x: p.x + dx / d * 150, y: p.y + dy / d * 150 });
+              stuckAtN = Date.now(); stuckPosN = { x: p.x, y: p.y };
+              continue;
+            }
+          } else { stuckAtN = Date.now(); stuckPosN = { x: p.x, y: p.y }; }
+          roomA.send('move', { seq: ++seqN, dx: dx / d, dy: dy / d, sprint: false });
+          await sleep(100);
+        }
+        let dropNormMsg = taxiResultsA.find((m) => m.ok && m.action === 'dropoff');
+        if (!dropNormMsg) {
+          roomA.send('taxi', { action: 'dropoff' });
+          await waitForMsg(taxiResultsA, (m) => m.ok && m.action === 'dropoff', 5000);
+          dropNormMsg = taxiResultsA.find((m) => m.ok && m.action === 'dropoff');
+        }
+        await sleep(300);
+        const pNorm = statePlayer(roomB, roomA.sessionId);
+        check('W1 taxi normal trip pays the normal fare (>= 5000)',
+          !!dropNormMsg && dropNormMsg.fare >= 5000 && !dropNormMsg.reason
+            && pNorm && pNorm.cash === cashNorm0 + dropNormMsg.received,
+          dropNormMsg ? `fare=${dropNormMsg.fare} received=${dropNormMsg.received} dist=${dropNormMsg.distancePx}` : 'no dropoff');
+      } else check('W1 taxi normal trip pays the normal fare (>= 5000)', false, 'no pickup');
+    } else check('W1 taxi normal trip pays the normal fare (>= 5000)', false, 'no customer');
+    // 2c. Impossibly fast: pick up, teleport 2000px away, drop off at once
+    // (elapsed << 2000/360 s) -> fare 0 (TOO_FAST), ride completes.
+    if (await waitTaxiCustomer()) {
+      const pkFast = await pickupNpcCustomer();
+      if (pkFast) {
+        const cashFast0 = (statePlayer(roomB, roomA.sessionId) || {}).cash || 0;
+        const pF = statePlayer(roomA, roomA.sessionId);
+        await testSet(roomA, { x: Math.min(4700, (pF ? pF.x : 2400) + 2000), y: pF ? pF.y : 2625 });
+        await sleep(400); // let any auto-complete from the teleport land first
+        let dropFastMsg = taxiResultsA.find((m) => m.ok && m.action === 'dropoff');
+        if (!dropFastMsg) {
+          roomA.send('taxi', { action: 'dropoff' });
+          await waitForMsg(taxiResultsA, (m) => m.ok && m.action === 'dropoff', 5000);
+          dropFastMsg = taxiResultsA.find((m) => m.ok && m.action === 'dropoff');
+        }
+        await sleep(300);
+        const pFast = statePlayer(roomB, roomA.sessionId);
+        check('W1 taxi impossibly-fast trip pays 0, TOO_FAST',
+          !!dropFastMsg && dropFastMsg.fare === 0 && dropFastMsg.reason === 'TOO_FAST'
+            && pFast && pFast.cash === cashFast0,
+          dropFastMsg ? `fare=${dropFastMsg.fare} reason=${dropFastMsg.reason} dist=${dropFastMsg.distancePx}` : 'no dropoff');
+      } else check('W1 taxi impossibly-fast trip pays 0, TOO_FAST', false, 'no pickup');
+    } else check('W1 taxi impossibly-fast trip pays 0, TOO_FAST', false, 'no customer');
+
+    // ---- Wave 1 item 3: duplicate-chat spam (SRS §9.1) ----
+    // 3 identical in a row -> 3rd blocked (DUPLICATE_SPAM) + 30 s block;
+    // a different message after 2 identical is fine; block expires.
+    // NOTE: the 5 msgs/10 s rule still applies, so the two phases are
+    // separated by >10 s to clear the rate-limit window.
+    chatsB.length = 0; chatErrorsA.length = 0;
+    roomA.send('chat', { channel: 'world', text: 'w1dup-one' });
+    roomA.send('chat', { channel: 'world', text: 'w1dup-one' });
+    await waitFor(() => chatsB.filter((m) => m.text === 'w1dup-one').length >= 2, 3000);
+    roomA.send('chat', { channel: 'world', text: 'w1dup-other' });
+    const diffOk = await waitFor(() => chatsB.some((m) => m.text === 'w1dup-other'), 3000);
+    check('W1 chat: different message after 2 identical is fine', diffOk);
+    await sleep(10500); // clear the 5/10s rate-limit window
+    chatsB.length = 0; chatErrorsA.length = 0;
+    roomA.send('chat', { channel: 'world', text: 'w1dup-two' });
+    roomA.send('chat', { channel: 'world', text: 'w1dup-two' });
+    await waitFor(() => chatsB.filter((m) => m.text === 'w1dup-two').length >= 2, 3000);
+    roomA.send('chat', { channel: 'world', text: 'w1dup-two' });
+    const dupBlocked = await waitForMsg(chatErrorsA, (m) => m.error === 'DUPLICATE_SPAM', 3000);
+    await sleep(500);
+    const thirdDelivered = chatsB.filter((m) => m.text === 'w1dup-two').length >= 3;
+    check('W1 chat: 3rd identical message blocked (DUPLICATE_SPAM, not delivered)',
+      dupBlocked && !thirdDelivered, `errors=${JSON.stringify(chatErrorsA)} delivered=${chatsB.filter((m) => m.text === 'w1dup-two').length}`);
+    // While blocked, another message is dropped with CHAT_BLOCKED.
+    chatErrorsA.length = 0;
+    roomA.send('chat', { channel: 'world', text: 'w1dup-blocked' });
+    const stillBlocked = await waitForMsg(chatErrorsA, (m) => m.error === 'CHAT_BLOCKED', 3000);
+    await sleep(300);
+    check('W1 chat: sender blocked for 30s (CHAT_BLOCKED)',
+      stillBlocked && !chatsB.some((m) => m.text === 'w1dup-blocked'));
+    // Expiry: force the block into the past via the test hook, then chat works.
+    await testSet(roomA, { chatBlockedUntil: Date.now() - 1000 });
+    chatsB.length = 0;
+    roomA.send('chat', { channel: 'world', text: 'w1dup-after' });
+    const afterOk = await waitFor(() => chatsB.some((m) => m.text === 'w1dup-after'), 3000);
+    check('W1 chat: block expires, message delivered again', afterOk);
+
+    // ---- Wave 1 item 4: report -> server log (SRS §9.1/§9.5) ----
+    // The server log itself is not readable from the client; the
+    // report_result ack proves the handler ran and appended the entry
+    // (sender + time) — the console line is visible in the server output.
+    reportResultsA.length = 0;
+    roomA.send('report', { targetId: roomB.sessionId, targetName: 'TestB', text: 'w1dup-two' });
+    const reportOk = await waitForMsg(reportResultsA, (m) => m.ok === true, 3000);
+    check('W1 report: server acks report (logged with sender + time)', reportOk);
+
+    // ---- Wave 1 item 5: shop_sell at 80% (SRS §5.4) ----
+    // NOTE: the 5/min econ rate limit is shared across ALL econ messages
+    // from this client, and the suite already sent starter_grant x2 +
+    // mailbox_code x2 within the last minute — without this wait the buy
+    // and sells below would be RATE_LIMITED. 61 s clears the window.
+    await sleep(61000);
+    await testSet(roomA, { x: 3225, y: 1775 }); // near the shop (210px south)
+    econResultsA.length = 0;
+    const cashSell0 = (statePlayer(roomB, roomA.sessionId) || {}).cash || 0;
+    roomA.send('shop_buy', { item_id: 'banh_mi', qty: 2, request_id: 'w1-sell-buy-' + Date.now() });
+    const buy2Ok = await waitForMsg(econResultsA, (m) => m.type === 'shop_buy' && m.ok, 8000);
+    const buy2Msg = econResultsA.find((m) => m.type === 'shop_buy' && m.ok);
+    econResultsA.length = 0;
+    roomA.send('shop_sell', { item_id: 'banh_mi', qty: 1, request_id: 'w1-sell-1-' + Date.now() });
+    const sellOk = await waitForMsg(econResultsA, (m) => m.type === 'shop_sell' && m.ok, 8000);
+    const sellMsg = econResultsA.find((m) => m.type === 'shop_sell' && m.ok);
+    await sleep(300);
+    const pSell = statePlayer(roomB, roomA.sessionId);
+    check('W1 shop_sell owned item: +80% cash (12000), inventory -1',
+      buy2Ok && sellOk && sellMsg && sellMsg.total === 12000 && pSell
+        && pSell.cash === cashSell0 - (buy2Msg ? buy2Msg.total : 0) + 12000
+        && sellMsg.qty === (buy2Msg ? buy2Msg.qty : 0) - 1,
+      sellMsg ? `total=${sellMsg.total} left=${sellMsg.qty} cash=${pSell ? pSell.cash : '?'}` : 'no result');
+    // Sell more than owned -> NO_ITEM, no cash change.
+    econResultsA.length = 0;
+    roomA.send('shop_sell', { item_id: 'banh_mi', qty: 99, request_id: 'w1-sell-noitem-' + Date.now() });
+    const sellNoItem = await waitForMsg(econResultsA, (m) => m.type === 'shop_sell' && !m.ok && m.error === 'NO_ITEM', 8000);
+    await sleep(300);
+    const pSell2 = statePlayer(roomB, roomA.sessionId);
+    check('W1 shop_sell more than owned: NO_ITEM, no cash change',
+      sellNoItem && pSell && pSell2 && pSell2.cash === pSell.cash,
+      `cash=${pSell2 ? pSell2.cash : '?'}`);
+    // Duplicate request_id -> processed once (2nd answers ALREADY_PROCESSED).
+    const dupRid = 'w1-sell-dup-' + Date.now();
+    econResultsA.length = 0;
+    roomA.send('shop_sell', { item_id: 'banh_mi', qty: 1, request_id: dupRid });
+    const sellDup1 = await waitForMsg(econResultsA, (m) => m.type === 'shop_sell' && m.ok, 8000);
+    const cashDup0 = (statePlayer(roomB, roomA.sessionId) || {}).cash || 0;
+    roomA.send('shop_sell', { item_id: 'banh_mi', qty: 1, request_id: dupRid });
+    const sellDup2 = await waitForMsg(econResultsA, (m) => m.type === 'shop_sell' && !m.ok && m.error === 'ALREADY_PROCESSED', 8000);
+    await sleep(300);
+    const pSell3 = statePlayer(roomB, roomA.sessionId);
+    check('W1 shop_sell duplicate request_id: processed once (ALREADY_PROCESSED, no 2nd payout)',
+      sellDup1 && sellDup2 && pSell3 && pSell3.cash === cashDup0,
+      `cash=${pSell3 ? pSell3.cash : '?'} (was ${cashDup0})`);
+
+    // ---- Wave 1 item 7: orderPickupId mirrored in PlayerState ----
+    jobResultsA.length = 0;
+    roomA.send('job', { job: 'shipper' });
+    await waitForMsg(jobResultsA, (m) => m.type === 'job' && m.ok && m.job === 'shipper');
+    await testSet(roomA, { x: 4155, y: 3200 }); // near a shipper pickup source (as in the motorbike test)
+    jobResultsA.length = 0;
+    roomA.send('shipper', { action: 'accept' });
+    const acc7 = await waitForMsg(jobResultsA, (m) => m.type === 'shipper' && m.ok && m.action === 'accept' && m.order);
+    const acc7Msg = jobResultsA.find((m) => m.type === 'shipper' && m.ok && m.action === 'accept');
+    await sleep(300);
+    const pOrd = statePlayer(roomB, roomA.sessionId);
+    check('W1 orderPickupId set on accept (matches order pickupId)',
+      acc7 && acc7Msg && pOrd && !!pOrd.orderPickupId && pOrd.orderPickupId === acc7Msg.order.pickupId,
+      pOrd ? `orderPickupId=${pOrd.orderPickupId} order.pickupId=${acc7Msg ? acc7Msg.order.pickupId : '?'}` : 'no state');
+    if (acc7Msg) {
+      jobResultsA.length = 0;
+      roomA.send('shipper', { action: 'cancel' });
+      await waitForMsg(jobResultsA, (m) => m.type === 'shipper' && m.ok && m.action === 'cancel', 5000);
+      await sleep(300);
+      const pOrd2 = statePlayer(roomB, roomA.sessionId);
+      check('W1 orderPickupId cleared on cancel',
+        !!pOrd2 && !pOrd2.orderPickupId, pOrd2 ? `orderPickupId=${pOrd2.orderPickupId}` : 'no state');
+    } else {
+      check('W1 orderPickupId cleared on cancel', false, 'no order accepted');
     }
 
     // 15. Motel: rent 50.000đ/24h, chest put/take, renew extends expiry,

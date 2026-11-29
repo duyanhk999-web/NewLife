@@ -421,6 +421,9 @@
   var authSession = null; // current Supabase session
   var firstSelfSync = true;
   var lastSelfBubbleText = '';
+  // Wave 1 item 4: last chat text per player id, so a report can include
+  // the reported player's last chat line when one is available.
+  var lastChatByPlayer = {};
   var lastHumanCount = -1;
   var remotePlayers = {}; // id -> remote entry (humans + bots, online & offline)
   var offlineBotsSpawned = false;
@@ -2445,9 +2448,19 @@
       return;
     }
     if (action === 'report') {
-      // M1: report only logs (no server endpoint yet)
-      console.log('[report] player reported', t.id || t.name, 'by', playerState.name);
-      showBubble(t.x, t.y, 'Đã gửi báo cáo\n(M1: chỉ ghi log)', 3000);
+      // Wave 1 item 4 (SRS §9.1/§9.5): send the report to the server log
+      // (target + the reported player's last chat text when available).
+      // Offline there is no server, so it stays a local log only.
+      closeRadial();
+      var lastText = lastChatByPlayer[t.id] || '';
+      if (netMode === 'online' && typeof NetClient !== 'undefined' && NetClient.sendReport) {
+        NetClient.sendReport({ targetId: t.id, targetName: t.name, text: lastText });
+        showBubble(t.x, t.y, 'Đã gửi báo cáo ' + t.name + '.', 3000);
+      } else {
+        console.log('[report] player reported', t.id || t.name, 'by', playerState.name, '(offline: chỉ ghi log)');
+        showBubble(t.x, t.y, 'Đã gửi báo cáo\n(offline: chỉ ghi log)', 3000);
+      }
+      sfx('click');
       return;
     }
     if (action === 'revive') {
@@ -3866,6 +3879,8 @@
   function deliverChat(msg) {
     if (!msg || !msg.text) return;
     appendChatLog(msg.fromName, msg.channel, msg.text, false);
+    // Wave 1 item 4: remember the sender's last chat text for reports.
+    if (msg.fromId) lastChatByPlayer[msg.fromId] = msg.text;
     var fromId = msg.fromId;
     if (fromId === 'local-1' || (mySessionId && fromId === mySessionId)) {
       if (msg.text !== lastSelfBubbleText) {
@@ -4415,6 +4430,10 @@
       onChatError: function (err) {
         appendChatLog('', '', 'Không gửi được tin nhắn: ' + (err && err.error ? err.error : 'lỗi không rõ'), true);
       },
+      // Wave 1 item 4: server ack for a report — confirm in the chat log.
+      onReportResult: function (msg) {
+        if (msg && msg.ok) appendChatLog('', '', 'Đã gửi báo cáo lên máy chủ.', true);
+      },
       onInteractError: function (err) {
         var msg = (err && err.error === 'TOO_FAR') ? 'Quá xa để cấp cứu (cần ≤ 120px).'
           : (err && err.error === 'INVALID_TARGET') ? 'Không cấp cứu được người này.'
@@ -4724,6 +4743,13 @@
             var useTxt = 'Đã dùng ' + useName + '! Độ no ' + Math.floor(playerState.hunger) + ', Thể lực ' + Math.floor(playerState.stamina) + '.';
             if (typeof Economy !== 'undefined' && Economy.showOnlineFeedback) Economy.showOnlineFeedback('shop', useTxt, false);
             sfx('click');
+          } else if (msg.type === 'shop_sell') {
+            // Wave 1 item 5 (SRS §5.4): server sold at 80% of base price.
+            var sellName = (typeof Economy !== 'undefined' && Economy.ITEMS && Economy.ITEMS[msg.item_id])
+              ? Economy.ITEMS[msg.item_id].name : msg.item_id;
+            var sellTxt = 'Đã bán ' + sellName + ' (+' + Math.floor(msg.total || 0).toLocaleString('vi-VN') + 'đ). Còn ' + Math.floor(playerState.cash).toLocaleString('vi-VN') + 'đ.';
+            if (typeof Economy !== 'undefined' && Economy.showOnlineFeedback) Economy.showOnlineFeedback('shop', sellTxt, false);
+            sfx('coin');
           } else if (msg.type === 'atm_transfer') {
             var atmTxt = (msg.action === 'deposit' ? 'Đã gửi ' : 'Đã rút ') + Math.floor(msg.amount || 0).toLocaleString('vi-VN') + 'đ.';
             if (typeof Economy !== 'undefined' && Economy.showOnlineFeedback) Economy.showOnlineFeedback('atm', atmTxt, false);

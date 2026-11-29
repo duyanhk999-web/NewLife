@@ -1,9 +1,10 @@
 /* Cuộc Sống Ảo — shared/colliders.js
    Single source of truth for map collision data, shared by client (browser)
    and server (Node). Map v2 (2026-11-25, assets/v3/MAP_V3_DESIGN.md):
-   4800x4800, roads 180px wide at 1140/2340/3540 with 40px sidewalks,
-   22 buildings, central plaza (2070,2070,660,660) with a blocking fountain
-   circle r=90, spawn (2400,2625), and 2 fenced flower gardens whose
+   4800x4800, roads 180px wide at 1230/2430/3630 with 60px sidewalks,
+   ring road around the plaza (no road through the plaza), 23 buildings,
+   central plaza (2100,2100,660,660) centre (2430,2430) with a blocking
+   fountain circle r=90, spawn (2430,2650), and 2 fenced flower gardens whose
    perimeters block movement EXCEPT at the listed corner gaps (future
    Shipper / thief missions use the gaps — never fence them shut).
    NO Node-only code in this file: it must load via <script> in the browser

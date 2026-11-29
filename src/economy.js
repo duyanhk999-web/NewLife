@@ -433,6 +433,34 @@
     return { ok: true, cash: wallet.cash, qty: wallet.inventory[itemId], total: total, request_id: requestId };
   }
 
+  // Wave 1 item 5 (SRS §5.4): sell back to the shop at 80% of the BASE
+  // price (floor) per unit — same rule the server enforces online.
+  function sellPriceOf(item) { return Math.floor(item.price * 0.8); }
+
+  function sell(itemId, qty) {
+    qty = Math.max(1, Math.min(99, qty | 0 || 1));
+    var item = ITEMS[itemId];
+    if (!item) return { ok: false, error: 'ITEM_NOT_FOUND' };
+    // M3 (§3.2.3): a fainted player cannot move, work or buy/sell.
+    if (isFaintedState()) return { ok: false, error: 'FAINTED' };
+    if (isOnlineNet() && typeof NetClient.sendEconomy === 'function') {
+      if (!nearShop()) return { ok: false, error: 'TOO_FAR' };
+      NetClient.sendEconomy('shop_sell', { item_id: itemId, qty: qty });
+      return { ok: true, pending: true };
+    }
+    var have = wallet.inventory[itemId] || 0;
+    if (have < qty) return { ok: false, error: 'NO_ITEM' };
+    var total = sellPriceOf(item) * qty;
+    var requestId = uuid();
+    if (wallet.processed.indexOf(requestId) !== -1) return { ok: false, error: 'ALREADY_PROCESSED' };
+    wallet.processed.push(requestId);
+    wallet.inventory[itemId] = have - qty;
+    wallet.cash += total;
+    logTx('shop_sell', total, { item_id: itemId, qty: qty, unit_price: sellPriceOf(item), request_id: requestId });
+    saveWallet(); applyToState();
+    return { ok: true, cash: wallet.cash, qty: wallet.inventory[itemId], total: total, request_id: requestId };
+  }
+
   function buyAsync(itemId, qty) {
     if (mode !== 'supabase' || !sb) return Promise.resolve(buy(itemId, qty));
     var item = ITEMS[itemId];
@@ -622,6 +650,18 @@
           renderShop();
         });
         row.appendChild(useBtn);
+        // Wave 1 item 5 (SRS §5.4): Bán — sell back at 80% of base price.
+        var sellBtn = document.createElement('button');
+        sellBtn.className = 'shopBtn'; sellBtn.textContent = 'Bán +' + fmt(sellPriceOf(item));
+        sellBtn.disabled = farFromShop; // must be near the shop to sell (SRS)
+        sellBtn.addEventListener('click', function () {
+          var res = sell(id, 1);
+          if (res.pending) { showMsg(shopMsg, 'Đang bán ' + item.name + '…'); return; }
+          if (res.ok) showMsg(shopMsg, 'Đã bán ' + item.name + ' (+' + fmt(res.total || sellPriceOf(item)) + '). Còn ' + fmt(displayCash()) + '.');
+          else showMsg(shopMsg, errText(res), true);
+          renderShop();
+        });
+        row.appendChild(sellBtn);
       }
       list.appendChild(row);
     });
@@ -959,7 +999,7 @@
       wirePanels();
       return { mode: mode, granted: wallet.granted };
     },
-    buy: buy, buyAsync: buyAsync, useItem: useItem, atm: atm,
+    buy: buy, buyAsync: buyAsync, sell: sell, sellPriceOf: sellPriceOf, useItem: useItem, atm: atm,
     starterGrant: starterGrant, nearShop: nearShop, nearBank: nearBank,
     nearShowroom: nearShowroom, nearMotel: nearMotel, nearMailbox: nearMailbox,
     MAILBOX_POS: MAILBOX_POS, MAILBOX_RANGE: MAILBOX_RANGE,

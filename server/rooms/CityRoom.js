@@ -218,7 +218,11 @@ class CityRoom extends Room {
     // pending player invites, active rides, and NPC customers.
     this.taxiMode = new Set(); // sessionId
     this.taxiInvites = new Map(); // targetId -> {driverId, at}
-    this.taxiRides = new Map(); // driverId -> {passengerId, kind, npcId, destX, destY, poiName, distancePx, startedAt}
+    this.taxiRides = new Map(); // driverId -> {passengerId, kind, npcId, destX, destY, poiName, distancePx, startedAt, pickupX, pickupY}
+    // Wave 1 item 4 (SRS §9.1/§9.5): server-side report log (in-memory
+    // only — no DB table in Wave 1). Entries: {at, senderId, sender,
+    // targetId, targetName, text}.
+    this.reports = [];
     this.taxiCustomers = new Map(); // npcId -> {destX, destY, poiName, spawnedAt}
     this.taxiCustomerSeq = 0;
     // M3: orders held when a player disconnects mid-order (§6.2: 30 s to
@@ -491,7 +495,7 @@ class CityRoom extends Room {
       durability: 100, passengerId: '', roomExpiresAt: motelObj ? motelObj.expiresAt : 0,
       chatBubble: '', chatBubbleUntil: 0, avatar,
       orderStatus: 'none', orderId: '', orderX: 0, orderY: 0, orderDeadline: 0, orderReward: 0,
-      orderPickupX: 0, orderPickupY: 0, orderPickupName: '',
+      orderPickupX: 0, orderPickupY: 0, orderPickupName: '', orderPickupId: '',
     });
     this.state.players.set(client.sessionId, p);
     this.clientData.set(client.sessionId, {
@@ -535,8 +539,11 @@ class CityRoom extends Room {
     this.onMessage('starter_grant', (c, msg) => this._onStarterGrant(c, msg));
     this.onMessage('mailbox_code', (c, msg) => this._onMailboxCode(c, msg));
     this.onMessage('shop_buy', (c, msg) => this._onShopBuy(c, msg));
+    this.onMessage('shop_sell', (c, msg) => this._onShopSell(c, msg));
     this.onMessage('atm_transfer', (c, msg) => this._onAtmTransfer(c, msg));
     this.onMessage('use_item', (c, msg) => this._onUseItem(c, msg));
+    // Wave 1 item 4 (SRS §9.1/§9.5): player report -> server log only.
+    this.onMessage('report', (c, msg) => this._onReport(c, msg));
     // M3: job choice + Shipper orders (§3.4, §6).
     this.onMessage('job', (c, msg) => this._onJob(c, msg));
     this.onMessage('shipper', (c, msg) => this._onShipper(c, msg));
@@ -592,6 +599,15 @@ class CityRoom extends Room {
     }
     if (typeof msg.faintMsLeft === 'number' && player.isFainted) {
       sv.faintedUntil = Date.now() + msg.faintMsLeft;
+    }
+    // Wave 1 item 3 test hook: force the duplicate-spam block to expire
+    // (or into the future) so the 30 s expiry can be tested without
+    // waiting 30 real seconds. NOTE: Colyseus decodes 64-bit ints as
+    // BigInt, so a Date.now() timestamp arrives as bigint, not number —
+    // accept both and normalise with Number().
+    if (typeof msg.chatBlockedUntil === 'number' || typeof msg.chatBlockedUntil === 'bigint') {
+      const d = this.clientData.get(client.sessionId);
+      if (d) d.chatBlockedUntil = Number(msg.chatBlockedUntil);
     }
     console.log(`[city] __test_set ${player.name}: hp=${player.hp} hunger=${player.hunger} cash=${player.cash}`);
   }
@@ -846,6 +862,40 @@ class CityRoom extends Room {
       inventory: this._econInventoryObj(econ),
     });
   }
+  // Wave 1 item 5 (SRS §5.4): sell back to the shop at 80% of the base
+  // SHOP_ITEMS price per unit (floor). Same _econCheck idempotency
+  // (request_id) + 5/min rate limit and the same _econLog tx pattern as
+  // the buy path ('shop_sell', +total). Same shop-proximity rule as buy.
+  _onShopSell(client, msg) {
+    const ctx = this._econCheck(client, msg, 'shop_sell');
+    if (!ctx) return;
+    const { player, econ, requestId } = ctx;
+    const item = SHOP_ITEMS[msg && msg.item_id];
+    if (!item) {
+      client.send('econ_result', { type: 'shop_sell', ok: false, error: 'ITEM_NOT_FOUND' });
+      return;
+    }
+    const qty = Math.max(1, Math.min(99, (msg.qty | 0) || 1));
+    if (dist(player.x, player.y, SHOP_POS.x, SHOP_POS.y) > ECON_RANGE) {
+      client.send('econ_result', { type: 'shop_sell', ok: false, error: 'TOO_FAR' });
+      return;
+    }
+    const have = econ.inventory.get(msg.item_id) || 0;
+    if (have < qty) {
+      client.send('econ_result', { type: 'shop_sell', ok: false, error: 'NO_ITEM', have });
+      return;
+    }
+    const unit = Math.floor(item.price * 0.8);
+    const total = unit * qty;
+    econ.inventory.set(msg.item_id, have - qty);
+    player.cash += total;
+    this._econLog(econ, 'shop_sell', total, { item_id: msg.item_id, qty, unit_price: unit, request_id: requestId });
+    client.send('econ_result', {
+      type: 'shop_sell', ok: true, cash: player.cash, bank: player.bank,
+      item_id: msg.item_id, qty: econ.inventory.get(msg.item_id), total,
+      inventory: this._econInventoryObj(econ),
+    });
+  }
   _onAtmTransfer(client, msg) {
     const ctx = this._econCheck(client, msg, 'atm_transfer');
     if (!ctx) return;
@@ -1095,6 +1145,12 @@ class CityRoom extends Room {
       console.log(`[city] chat rejected (length ${text.length}) from ${client.sessionId}`);
       return;
     }
+    // Wave 1 item 3 (SRS §9.1): duplicate-spam block — a sender already
+    // blocked for repeating themselves is dropped until blockedUntil.
+    if (data.chatBlockedUntil && now < data.chatBlockedUntil) {
+      client.send('chat_error', { error: 'CHAT_BLOCKED', blockedUntil: data.chatBlockedUntil });
+      return;
+    }
     // Spam: max 5 msgs / 10 s (6th dropped + logged, SRS §10.1).
     data.chatTimes = data.chatTimes.filter((t) => now - t < 10000);
     if (data.chatTimes.length >= 5) {
@@ -1107,6 +1163,21 @@ class CityRoom extends Room {
       console.log(`[city] chat blocked (link/phone) from ${player.name}: "${text.slice(0, 60)}"`);
       return;
     }
+    // Wave 1 item 3 (SRS §9.1): 3 identical messages in a row from the
+    // same player -> block that sender for 30 s (drop + chat_error + log).
+    // Only the last 2 texts are kept per player (data.lastChatTexts).
+    data.lastChatTexts = data.lastChatTexts || [];
+    if (data.lastChatTexts.length >= 2
+      && data.lastChatTexts[data.lastChatTexts.length - 1] === text
+      && data.lastChatTexts[data.lastChatTexts.length - 2] === text) {
+      data.chatBlockedUntil = now + 30000;
+      data.lastChatTexts = [];
+      console.log(`[city] chat duplicate spam: ${player.name} blocked 30s for 3x "${text.slice(0, 60)}"`);
+      client.send('chat_error', { error: 'DUPLICATE_SPAM', blockedUntil: data.chatBlockedUntil });
+      return;
+    }
+    data.lastChatTexts.push(text);
+    if (data.lastChatTexts.length > 2) data.lastChatTexts.shift();
 
     // Chat bubble on the sender for every channel (4 s).
     player.chatBubble = text.slice(0, 120);
@@ -1138,6 +1209,27 @@ class CityRoom extends Room {
         }
       }
     }
+  }
+
+  // Wave 1 item 4 (SRS §9.1/§9.5): player report -> server-side log only
+  // (in-memory this.reports array + a console log line in the same style
+  // as other server logs). Wave 1 scope is a log, NOT a DB table, and no
+  // moderation action is taken here. The sender gets a report_result ack.
+  _onReport(client, msg) {
+    const player = this.state.players.get(client.sessionId);
+    if (!player || !msg || typeof msg !== 'object') return;
+    const entry = {
+      at: Date.now(),
+      senderId: client.sessionId,
+      sender: player.name,
+      targetId: typeof msg.targetId === 'string' ? msg.targetId : null,
+      targetName: typeof msg.targetName === 'string' ? msg.targetName : null,
+      text: typeof msg.text === 'string' ? msg.text.slice(0, 200) : '',
+    };
+    this.reports.push(entry);
+    if (this.reports.length > 200) this.reports.length = 200;
+    console.log(`[city] report from ${player.name} about ${entry.targetName || entry.targetId || '?'}: "${entry.text}"`);
+    client.send('report_result', { ok: true, at: entry.at });
   }
 
   _maybeBotReply(maxDist, text, playerName, px, py, senderId) {
@@ -1625,6 +1717,39 @@ class CityRoom extends Room {
     if (!driver || !econ) return null;
     driver.passengerId = '';
     const fare = M3.taxiFare(ride.distancePx, M3.isNightWorld(this.state.worldTime));
+    // Wave 1 item 2 (SRS §6.3, §5.7): min-trip + impossible-speed guard.
+    // Straight-line pickup -> dropoff distance: trips shorter than
+    // TAXI_MIN_TRIP_PX (600 px) pay 0. And a trip completed faster than
+    // 360 px/s straight-line is impossible (max legit speed is 324 px/s)
+    // — e.g. a teleport — so it also pays 0. The ride still completes
+    // normally (no crash, no stranded passenger); the taxi_result notes
+    // the rule via reason/minTrip/tooFast.
+    const pickupX = typeof ride.pickupX === 'number' ? ride.pickupX : driver.x;
+    const pickupY = typeof ride.pickupY === 'number' ? ride.pickupY : driver.y;
+    const straightPx = dist(pickupX, pickupY, driver.x, driver.y);
+    const elapsedSec = Math.max(0, (Date.now() - (ride.startedAt || Date.now())) / 1000);
+    const minTrip = straightPx < M3.TAXI_MIN_TRIP_PX;
+    const tooFast = !minTrip && straightPx > 0 && elapsedSec < straightPx / 360;
+    if (minTrip || tooFast) {
+      const reason = minTrip ? 'MIN_TRIP' : 'TOO_FAST';
+      if (ride.kind === 'player') {
+        const pass = this.state.players.get(ride.passengerId);
+        if (pass) pass.passengerId = '';
+        this._sendTo(ride.passengerId, 'taxi_result', {
+          type: 'taxi', ok: true, action: 'dropoff', fare: 0, tax: 0,
+          paid: 0, driverName: driver.name, reason, minTrip, tooFast,
+          distancePx: Math.round(straightPx),
+        });
+      }
+      this._sendTo(driverId, 'taxi_result', {
+        type: 'taxi', ok: true, action: 'dropoff', how: how || 'DROPOFF',
+        fare: 0, tax: 0, nightBonus: 0, received: 0,
+        distancePx: Math.round(straightPx), reason, minTrip, tooFast,
+        cash: driver.cash, bank: driver.bank,
+      });
+      console.log(`[city] taxi ${driver.name} ride ${Math.round(straightPx)}px fare 0 (${reason}, ${elapsedSec.toFixed(1)}s)`);
+      return { fare: 0, tax: 0, passengerPays: 0, driverReceives: 0, nightBonus: 0, minTrip, tooFast, reason };
+    }
     if (ride.kind === 'player') {
       const pass = this.state.players.get(ride.passengerId);
       const passEcon = this.economy.get(ride.passengerId);
@@ -1737,6 +1862,7 @@ class CityRoom extends Room {
       this.taxiRides.set(inv.driverId, {
         passengerId: client.sessionId, kind: 'player', npcId: null,
         destX: 0, destY: 0, poiName: null, distancePx: 0, startedAt: now,
+        pickupX: driver.x, pickupY: driver.y,
       });
       this._sendTo(inv.driverId, 'taxi_result', { type: 'taxi', ok: true, action: 'pickup', passengerId: client.sessionId, passengerName: player.name });
       send({ ok: true, action: 'accept', driverId: inv.driverId, driverName: driver.name });
@@ -1771,6 +1897,7 @@ class CityRoom extends Room {
         passengerId: msg.npcId, kind: 'npc', npcId: msg.npcId,
         destX: cust.destX, destY: cust.destY, poiName: cust.poiName,
         distancePx: 0, startedAt: now,
+        pickupX: player.x, pickupY: player.y,
         passengerName: cust.personaName || 'Khách vãng lai',
       });
       // Phát câu thoại của khách chào tài xế qua chat bubble / chat log
@@ -1924,13 +2051,13 @@ class CityRoom extends Room {
     if (!order) {
       player.orderStatus = 'none'; player.orderId = '';
       player.orderX = 0; player.orderY = 0; player.orderDeadline = 0; player.orderReward = 0;
-      player.orderPickupX = 0; player.orderPickupY = 0; player.orderPickupName = '';
+      player.orderPickupX = 0; player.orderPickupY = 0; player.orderPickupName = ''; player.orderPickupId = '';
     } else {
       player.orderStatus = 'accepted'; player.orderId = order.id;
       player.orderX = order.targetX; player.orderY = order.targetY;
       player.orderDeadline = order.deadlineAt; player.orderReward = order.reward;
       player.orderPickupX = order.pickupX; player.orderPickupY = order.pickupY;
-      player.orderPickupName = order.pickupName;
+      player.orderPickupName = order.pickupName; player.orderPickupId = order.pickupId;
     }
   }
 
